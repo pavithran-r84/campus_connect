@@ -1,0 +1,1 @@
+Deprecated, kept for project history. Earlier version of Campus Connect: local PostgreSQL + FastAPI with custom JWT auth, and SQL scripts that wrote directly to auth.users. Replaced by Supabase Auth, row-level security and direct client queries. Not used by the running app. Do not run these files.

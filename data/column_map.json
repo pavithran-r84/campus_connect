@@ -1,0 +1,25 @@
+{
+  "faculty": {
+    "faculty_id": ["faculty_id", "faculty_code", "staff_id", "id"],
+    "full_name": ["full_name", "name", "faculty_name", "staff_name"],
+    "designation": ["designation", "role", "title", "position"],
+    "email": ["email", "official_email", "mail"],
+    "phone": ["phone", "mobile", "contact", "phone_number"],
+    "cabin": ["cabin", "office", "room", "cabin_number", "cabin_no"],
+    "office_hours": ["office_hours", "visiting_hours", "available_hours"]
+  },
+  "students": {
+    "student_id": ["student_id", "roll_number", "roll_no", "reg_no", "register_number"],
+    "full_name": ["full_name", "name", "student_name"],
+    "email": ["email", "student_email", "mail"],
+    "year": ["year", "academic_year", "current_year"],
+    "section": ["section", "sec", "class_section"]
+  },
+  "responsibilities": {
+    "name": ["name", "title", "responsibility_name", "role_name"],
+    "description": ["description", "details", "scope"],
+    "year_scope": ["year_scope", "year", "target_year"],
+    "is_year_coordinator": ["is_year_coordinator", "is_coordinator", "coordinator"],
+    "faculty_id": ["faculty_id", "staff_id", "assigned_faculty_id", "in_charge_id"]
+  }
+}

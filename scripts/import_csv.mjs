@@ -96,6 +96,31 @@ function generateSecurePassword(length = 16) {
   return result;
 }
 
+function extractBatchFromClassCode(classCode) {
+  if (typeof classCode !== 'string') return null;
+  const trimmed = classCode.trim().toUpperCase();
+  if (!trimmed) return null;
+  const fourDigit = trimmed.match(/^(\d{4})/);
+  if (fourDigit) {
+    const num = Number(fourDigit[1]);
+    return num >= 2000 && num <= 2099 ? num : null;
+  }
+  const twoDigit = trimmed.match(/^(\d{2})/);
+  if (twoDigit) {
+    const num = 2000 + Number(twoDigit[1]);
+    return num >= 2000 && num <= 2099 ? num : null;
+  }
+  return null;
+}
+
+function calculateYearFromBatch(batch, date = new Date()) {
+  if (typeof batch !== 'number' || Number.isNaN(batch) || batch < 2000) return null;
+  const academicYearStart = date.getMonth() >= 5 ? date.getFullYear() : date.getFullYear() - 1;
+  const yearOfStudy = academicYearStart - batch + 1;
+  if (yearOfStudy > 4) return null;
+  return Math.max(1, yearOfStudy);
+}
+
 // Map row headers to canonical column names
 function mapRow(rawRow, type, columnMap) {
   const mapping = columnMap[type];
@@ -166,8 +191,10 @@ async function main() {
   console.log(` Dry Run:     ${isDryRun ? 'YES (No changes will be written)' : 'NO (Live Execution)'}`);
   console.log(`======================================================\n`);
 
-  const supabaseUrl = process.env.SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const rawUrl = process.env.SUPABASE_URL || '';
+  const rawKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+  const supabaseUrl = rawUrl.replace(/^["']|["']$/g, '').trim();
+  const serviceKey = rawKey.replace(/^["']|["']$/g, '').trim();
 
   if (!isDryRun && (!supabaseUrl || !serviceKey)) {
     console.error('Error: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in your environment.');
@@ -311,16 +338,28 @@ async function main() {
           stats.created++;
         }
       } else if (inferredType === 'students') {
-        if (!data.full_name || !data.email) {
-          throw new Error('Missing required full_name or email');
+        const regNo = (data.register_number || data.student_id || '').trim();
+        const fullName = (data.full_name || data.name || '').trim();
+        if (!fullName) {
+          throw new Error('Missing required student name');
         }
-        const studentId = data.student_id || `STU_${idx + 1}`;
-        const email = data.email.trim().toLowerCase();
-        const year = data.year ? parseInt(data.year, 10) : null;
-        const section = data.section || null;
+        if (!regNo && !data.email) {
+          throw new Error('Missing required register_number or email');
+        }
+        const studentId = regNo || data.student_id || `STU_${idx + 1}`;
+        const email = data.email ? data.email.trim().toLowerCase() : `${regNo}@klu.ac.in`;
+        const rawClassCode = (data.class_code || data.section || '').trim().toUpperCase();
+        const classCode = rawClassCode || null;
+        const section = (data.section || '').trim().toUpperCase() || classCode || null;
+        const batch = extractBatchFromClassCode(classCode);
+        const fallbackYear = data.year ? parseInt(data.year, 10) : null;
+        // Always ignore optional CSV year column when class_code has a parseable batch prefix
+        const year = batch
+          ? calculateYearFromBatch(batch)
+          : (fallbackYear !== null && !Number.isNaN(fallbackYear) ? fallbackYear : null);
 
         if (isDryRun) {
-          console.log(`[DRY-RUN] Row ${rowNum}: Valid student record for ${data.full_name} (${email}, Year ${year || '—'} Sec ${section || '—'})`);
+          console.log(`[DRY-RUN] Row ${rowNum}: Valid student record for ${fullName} (${regNo || email}, Batch ${batch || '—'}, Year ${year || '—'}, Class ${classCode || '—'})`);
           stats.created++;
           continue;
         }
@@ -334,19 +373,19 @@ async function main() {
         if (existingAuth) {
           userId = existingAuth.id;
         } else {
-          password = generateSecurePassword();
+          password = regNo || generateSecurePassword();
           const { data: newUser, error: createErr } = await supabase.auth.admin.createUser({
             email,
             password,
             email_confirm: true,
-            user_metadata: { role: 'student', display_name: data.full_name },
+            user_metadata: { role: 'student', display_name: fullName, register_number: regNo },
           });
           if (createErr) throw createErr;
           userId = newUser.user.id;
 
           fs.appendFileSync(
             credPath,
-            `"${email}","student","${password}","${data.full_name.replace(/"/g, '""')}","${studentId}","${new Date().toISOString()}"\n`
+            `"${email}","student","${password}","${fullName.replace(/"/g, '""')}","${studentId}","${new Date().toISOString()}"\n`
           );
         }
 
@@ -355,7 +394,7 @@ async function main() {
           id: userId,
           email,
           role: 'student',
-          display_name: data.full_name,
+          display_name: fullName,
           is_active: true,
         });
 
@@ -363,22 +402,26 @@ async function main() {
         const { data: existingStu } = await supabase
           .from('student_profiles')
           .select('id')
-          .eq('user_id', userId)
+          .or(`user_id.eq.${userId},student_id.eq.${studentId},register_number.eq.${studentId}`)
           .maybeSingle();
 
         if (existingStu) {
           await supabase.from('student_profiles').update({
             student_id: studentId,
-            year: !isNaN(year) ? year : null,
+            register_number: regNo || studentId,
+            year: year !== null && !Number.isNaN(year) ? year : null,
             section,
+            class_code: classCode,
           }).eq('id', existingStu.id);
           stats.updated++;
         } else {
           await supabase.from('student_profiles').insert({
             user_id: userId,
             student_id: studentId,
-            year: !isNaN(year) ? year : null,
+            register_number: regNo || studentId,
+            year: year !== null && !Number.isNaN(year) ? year : null,
             section,
+            class_code: classCode,
           });
           stats.created++;
         }

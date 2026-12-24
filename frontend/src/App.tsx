@@ -1,6 +1,16 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { api, ApiError, displayValue, PERIOD_SLOTS, RecordItem, recordsFrom, recordTitle, User } from './api';
+import * as XLSX from 'xlsx';
+import { api, ApiError, displayValue, RecordItem, recordsFrom, recordTitle, User } from './api';
+import {
+  calculateYearFromBatch,
+  extractBatchFromClassCode,
+  formatBatchWithYear,
+  formatOrdinalYear,
+  getAcademicYearLabel,
+  isBatchGraduated,
+} from './batchUtils';
+import { formatPeriodRange, getDayName, getPeriodSlot, PERIOD_SLOTS, SCHEDULE_DAYS } from './scheduleConfig';
 import { supabase } from './supabase';
 
 type LoadState<T> = { loading: boolean; error: string; data: T };
@@ -109,7 +119,7 @@ function LandingPage() {
         <div className="hero-art" aria-hidden="true">
           <div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" />
           <div className="art-card art-main"><span className="art-icon">✳</span><div className="art-lines"><b /><i /><i /></div><span className="art-tag">LEARN · CONNECT · GROW</span></div>
-          <div className="art-card art-small"><span className="avatar avatar-gold">CC</span><div><b>Campus community</b><small>Coming together</small></div></div>
+          <div className="art-card art-small"><span className="avatar avatar-accent">CC</span><div><b>Campus community</b><small>Coming together</small></div></div>
           <span className="art-spark spark-one">✦</span><span className="art-spark spark-two">✧</span>
         </div>
       </section>
@@ -132,7 +142,9 @@ function LoginPage({ onLogin, error }: {
     setBusy(true);
     setLocalError('');
     try {
-      await onLogin(email, password);
+      const trimmed = email.trim();
+      const loginEmail = trimmed.includes('@') ? trimmed.toLowerCase() : `${trimmed}@klu.ac.in`;
+      await onLogin(loginEmail, password);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
@@ -152,12 +164,12 @@ function LoginPage({ onLogin, error }: {
       <section className="login-panel">
         <Link to="/" className="back-link">← Back to home</Link>
         <form className="login-form" onSubmit={submit}>
-          <p className="eyebrow">WELCOME BACK</p><h2>Sign in to your account</h2><p className="muted">Use your campus account to continue.</p>
+          <p className="eyebrow">WELCOME BACK</p><h2>Sign in to your account</h2><p className="muted">Use your campus account or student register number to continue.</p>
           {displayError && <div className="alert alert-error" role="alert">{displayError}</div>}
-          <label>Email address<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" placeholder="you@campus.edu" required /></label>
+          <label>Email address or Register Number<input type="text" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" placeholder="e.g. 99240040112 or you@campus.edu" required /></label>
           <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" placeholder="Enter your password" required /></label>
           <button className="button button-primary button-full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <span aria-hidden="true">→</span></button>
-          <p className="login-footnote">Your campus account keeps your information secure.</p>
+          <p className="login-footnote">Students can sign in using their register number (initial password is the register number).</p>
         </form>
       </section>
     </main>
@@ -191,10 +203,9 @@ function getNavItems(role: User['role']) {
       { label: 'Overview', to: '/app', icon: '⌂', end: true },
       { label: 'Profile and own timetable', to: '/app/profile', icon: '◉' },
       { label: 'Overall view', to: '/app/staff-students', icon: '▦' },
-      { label: 'Year-wise in-charges', to: '/app/year-in-charges', icon: '▤' },
+      { label: 'Batch-wise in-charges', to: '/app/year-in-charges', icon: '▤' },
       { label: 'Availability', to: '/app/availability', icon: '⏱' },
       { label: 'Procedures and documents management', to: '/app/manage-resources', icon: '✳' },
-      { label: 'Search', to: '/app/search', icon: '⌕' },
     ];
   }
   // Admin
@@ -204,7 +215,6 @@ function getNavItems(role: User['role']) {
     { label: 'Procedures and documents management', to: '/app/manage-resources', icon: '✳' },
     { label: 'Timetable management', to: '/app/timetable', icon: '▦' },
     { label: 'Management', to: '/app/admin', icon: '⚙' },
-    { label: 'Search', to: '/app/search', icon: '⌕' },
   ];
 }
 
@@ -289,11 +299,13 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="sidebar-help">
-            <span className="help-symbol">?</span>
-            <span><b>Need assistance?</b><small>Search CSE records</small></span>
-            <Link to="/app/search" aria-label="Open assistant">→</Link>
-          </div>
+          {user.role !== 'admin' && (
+            <div className="sidebar-help">
+              <span className="help-symbol">?</span>
+              <span><b>Need assistance?</b><small>Search CSE records</small></span>
+              <Link to="/app/search" aria-label="Open assistant">→</Link>
+            </div>
+          )}
           <div className="sidebar-version">CAMPUS CONNECT <span>•</span> CSE DEPARTMENT</div>
         </div>
       </aside>
@@ -328,7 +340,7 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
                       notifications.map((n) => (
                         <div key={String(n.id)} className={`notification-item ${n.is_unread ? 'unread' : ''}`}>
                           <b>{String(n.faculty_name)}</b> marked <em>{String(n.status)}</em> for {String(n.period_text)}.
-                          {n.note ? <p style={{ margin: '2px 0', color: '#444' }}>"{String(n.note)}"</p> : null}
+                          {n.note ? <p style={{ margin: '2px 0', color: 'var(--text-secondary)' }}>"{String(n.note)}"</p> : null}
                           <small>{new Date(String(n.created_at)).toLocaleString()}</small>
                         </div>
                       ))
@@ -357,10 +369,10 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
             {/* Common resources */}
             <Route path="documents" element={<DocumentsPage user={user} />} />
             <Route path="procedures" element={<ProceduresPage />} />
-            <Route path="search" element={<SearchPage user={user} />} />
+            <Route path="search" element={user.role !== 'admin' && user.role !== 'hod' ? <SearchPage user={user} /> : <Navigate to="/app" replace />} />
 
             {/* Faculty & HOD routes */}
-            <Route path="timetable" element={<TimetableRouter user={user} />} />
+            <Route path="timetable" element={user.role !== 'student' ? <TimetableRouter user={user} /> : <Navigate to="/app" replace />} />
             <Route path="timetable/:id" element={<TimetableReview user={user} />} />
             <Route path="profile" element={<FacultyProfilePage user={user} />} />
             <Route path="availability" element={<AvailabilityPage user={user} />} />
@@ -477,22 +489,22 @@ function OverviewPage({ user }: { user: User }) {
         {user.role === 'student' && (
           <>
             <Link to="/app/my-faculty"><span className="quick-icon">◉</span><span><b>My class faculty</b><small>View teachers, free periods, and availability</small></span><span className="quick-arrow">→</span></Link>
-            <Link to="/app/in-charges"><span className="quick-icon quick-gold">▤</span><span><b>Year coordinators & in-charges</b><small>Find assigned faculty coordinators</small></span><span className="quick-arrow">→</span></Link>
-            <Link to="/app/procedures"><span className="quick-icon quick-olive">✳</span><span><b>Official procedures</b><small>Step-by-step guidance for certificates & leaves</small></span><span className="quick-arrow">→</span></Link>
+            <Link to="/app/in-charges"><span className="quick-icon quick-blue">▤</span><span><b>Batch coordinators & in-charges</b><small>Find assigned faculty coordinators</small></span><span className="quick-arrow">→</span></Link>
+            <Link to="/app/procedures"><span className="quick-icon quick-cyan">✳</span><span><b>Official procedures</b><small>Step-by-step guidance for certificates & leaves</small></span><span className="quick-arrow">→</span></Link>
           </>
         )}
         {user.role === 'faculty' && (
           <>
             <Link to="/app/timetable"><span className="quick-icon">▦</span><span><b>My weekly timetable</b><small>Check scheduled classes and mark availability</small></span><span className="quick-arrow">→</span></Link>
-            <Link to="/app/profile"><span className="quick-icon quick-gold">◉</span><span><b>My profile & cabin</b><small>Update cabin, phone, and office hours</small></span><span className="quick-arrow">→</span></Link>
-            <Link to="/app/documents"><span className="quick-icon quick-olive">▧</span><span><b>Download forms & documents</b><small>Access official departmental documents</small></span><span className="quick-arrow">→</span></Link>
+            <Link to="/app/profile"><span className="quick-icon quick-blue">◉</span><span><b>My profile & cabin</b><small>Update cabin, phone, and office hours</small></span><span className="quick-arrow">→</span></Link>
+            <Link to="/app/documents"><span className="quick-icon quick-cyan">▧</span><span><b>Download forms & documents</b><small>Access official departmental documents</small></span><span className="quick-arrow">→</span></Link>
           </>
         )}
         {(user.role === 'hod' || user.role === 'admin') && (
           <>
             <Link to="/app/staff-students"><span className="quick-icon">▦</span><span><b>Staff & students view</b><small>Breakdown by designation and academic year</small></span><span className="quick-arrow">→</span></Link>
-            <Link to="/app/year-in-charges"><span className="quick-icon quick-gold">▤</span><span><b>Year coordinators</b><small>Assign year-wise coordinators (1st - 4th)</small></span><span className="quick-arrow">→</span></Link>
-            <Link to="/app/manage-resources"><span className="quick-icon quick-olive">✳</span><span><b>Manage procedures & documents</b><small>Add, update, or publish official records</small></span><span className="quick-arrow">→</span></Link>
+            <Link to="/app/year-in-charges"><span className="quick-icon quick-blue">▤</span><span><b>Batch coordinators</b><small>Assign batch-wise coordinators & custom roles</small></span><span className="quick-arrow">→</span></Link>
+            <Link to="/app/manage-resources"><span className="quick-icon quick-cyan">✳</span><span><b>Manage procedures & documents</b><small>Add, update, or publish official records</small></span><span className="quick-arrow">→</span></Link>
           </>
         )}
       </section>
@@ -514,8 +526,17 @@ function MetricCard({ icon, label, count, href }: { icon: string; label: string;
 // --------------------------------------------------------------------
 // SECTION B: STUDENT "MY FACULTY"
 // --------------------------------------------------------------------
+type StudentClassInfo = {
+  class_code?: string | null;
+  batch?: number | null;
+  year: number | null;
+  year_label?: string;
+  academic_year?: string;
+  section: string | null;
+};
+
 function StudentMyFacultyPage() {
-  const [state, setState] = useState<LoadState<{ class_info: { year: number; section: string } | null; faculty: RecordItem[] }>>({
+  const [state, setState] = useState<LoadState<{ class_info: StudentClassInfo | null; faculty: RecordItem[] }>>({
     loading: true,
     error: '',
     data: { class_info: null, faculty: [] },
@@ -524,7 +545,7 @@ function StudentMyFacultyPage() {
   const load = useCallback(async () => {
     setState((s) => ({ ...s, loading: true, error: '' }));
     try {
-      const res = await api.get<{ class_info: { year: number; section: string } | null; faculty: RecordItem[] }>('/student/my-faculty');
+      const res = await api.get<{ class_info: StudentClassInfo | null; faculty: RecordItem[] }>('/student/my-faculty');
       setState({ loading: false, error: '', data: res });
     } catch (err) {
       setState({ loading: false, error: err instanceof Error ? err.message : 'Unable to load class faculty.', data: { class_info: null, faculty: [] } });
@@ -545,12 +566,21 @@ function StudentMyFacultyPage() {
 
       {class_info ? (
         <div className="review-meta" style={{ marginBottom: 16 }}>
-          <b>Class: Year {class_info.year} · Section {class_info.section || 'General'}</b>
+          <b>
+            Class {class_info.class_code || class_info.section || 'General'}
+            {class_info.batch ? ` · ${class_info.batch} Batch` : ''}
+            {class_info.year_label && class_info.year_label !== '—'
+              ? ` · ${class_info.year_label}`
+              : class_info.year
+                ? ` · ${formatOrdinalYear(class_info.year)}`
+                : ''}
+            {class_info.academic_year ? ` (${class_info.academic_year})` : ''}
+          </b>
           <span className="badge">Published Timetable</span>
         </div>
       ) : (
         <div className="notice" role="status">
-          Your student profile does not have an assigned academic year or section. Please contact your department advisor to link your class.
+          Your student profile does not have an assigned class code. Please contact your department advisor to link your class.
         </div>
       )}
 
@@ -596,7 +626,7 @@ function StudentMyFacultyPage() {
                   </p>
                 ) : (
                   <>
-                    <h4 style={{ margin: '14px 0 8px', fontSize: 13, borderTop: '1px solid #edf2ed', paddingTop: 10 }}>
+                    <h4 style={{ margin: '14px 0 8px', fontSize: 13, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
                       Free Periods & Availability
                     </h4>
                     {freePeriods.length === 0 ? (
@@ -607,14 +637,14 @@ function StudentMyFacultyPage() {
                           const isAvailable = slot.status === 'Open';
                           const isBusy = slot.status === 'Busy';
                           return (
-                            <div key={idx} style={{ padding: '6px 8px', background: '#f8faf8', borderRadius: 6, fontSize: 11 }}>
+                            <div key={idx} style={{ padding: '6px 8px', background: 'var(--bg-secondary)', borderRadius: 6, fontSize: 11 }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                 <b>{String(slot.day)} · Period {String(slot.period)} ({String(slot.time)})</b>
                                 <span className={isAvailable ? 'badge-open' : isBusy ? 'badge-busy' : 'badge-neutral'}>
                                   {String(slot.status)}
                                 </span>
                               </div>
-                              {slot.note ? <p style={{ margin: '3px 0 0', color: '#555' }}>Note: {String(slot.note)}</p> : null}
+                              {slot.note ? <p style={{ margin: '3px 0 0', color: 'var(--text-secondary)' }}>Note: {String(slot.note)}</p> : null}
                             </div>
                           );
                         })}
@@ -635,39 +665,46 @@ function StudentMyFacultyPage() {
 // SECTION B4: FACULTY IN-CHARGES
 // --------------------------------------------------------------------
 function FacultyInChargesPage() {
-  const [state, setState] = useState<LoadState<{ year_coordinators: RecordItem[]; other_in_charges: RecordItem[] }>>({
+  const [state, setState] = useState<LoadState<{ batch_coordinators: RecordItem[]; other_in_charges: RecordItem[] }>>({
     loading: true,
     error: '',
-    data: { year_coordinators: [], other_in_charges: [] },
+    data: { batch_coordinators: [], other_in_charges: [] },
   });
 
   const load = useCallback(async () => {
     setState((s) => ({ ...s, loading: true, error: '' }));
     try {
-      const data = await api.get<{ year_coordinators: RecordItem[]; other_in_charges: RecordItem[] }>('/in-charges');
-      setState({ loading: false, error: '', data });
+      const data = await api.get<{ batch_coordinators?: RecordItem[]; year_coordinators?: RecordItem[]; other_in_charges: RecordItem[] }>('/in-charges');
+      setState({
+        loading: false,
+        error: '',
+        data: {
+          batch_coordinators: data.batch_coordinators || data.year_coordinators || [],
+          other_in_charges: data.other_in_charges || [],
+        },
+      });
     } catch (err) {
-      setState({ loading: false, error: err instanceof Error ? err.message : 'Unable to load in-charges.', data: { year_coordinators: [], other_in_charges: [] } });
+      setState({ loading: false, error: err instanceof Error ? err.message : 'Unable to load in-charges.', data: { batch_coordinators: [], other_in_charges: [] } });
     }
   }, []);
 
   useEffect(() => { void load(); }, [load]);
 
-  const { year_coordinators, other_in_charges } = state.data;
+  const { batch_coordinators, other_in_charges } = state.data;
 
   return (
     <>
       <PageHeading
         eyebrow="DEPARTMENT LEADERSHIP"
         title="Faculty In-Charges"
-        description="Assigned year coordinators and departmental cell in-charges."
+        description="Assigned admission batch coordinators and departmental cell in-charges."
       />
 
       <section className="section-block">
         <div className="section-title-row">
           <div>
-            <p className="eyebrow">YEAR COORDINATORS</p>
-            <h2>Academic Year In-Charges (1st - 4th Year)</h2>
+            <p className="eyebrow">BATCH COORDINATORS</p>
+            <h2>Admission Batch In-Charges ({getAcademicYearLabel()})</h2>
           </div>
           <span className="live-label">OFFICIAL</span>
         </div>
@@ -676,18 +713,21 @@ function FacultyInChargesPage() {
           <LoadingState label="Loading coordinators…" />
         ) : state.error ? (
           <InlineError message={state.error} retry={() => void load()} />
-        ) : year_coordinators.length === 0 ? (
-          <EmptyState icon="▤" title="No year coordinators assigned" message="The department head will assign coordinators for each year." />
+        ) : batch_coordinators.length === 0 ? (
+          <EmptyState icon="▤" title="No batch coordinators assigned" message="The department head will assign coordinators for each active batch." />
         ) : (
           <div className="record-grid">
-            {year_coordinators.map((c) => (
-              <article className="record-card" key={String(c.id)}>
-                <div className="record-card-top">
-                  <span className="badge badge-gold">Year {String(c.year_scope)}</span>
-                  <span className="record-avatar">{String(c.faculty_name).slice(0, 1).toUpperCase()}</span>
-                </div>
-                <h3>{String(c.faculty_name)}</h3>
-                <p className="muted" style={{ fontSize: 12 }}>{String(c.name)}</p>
+            {batch_coordinators.map((c) => {
+              const batchNum = Number(c.batch || c.year_scope);
+              const yearLabel = c.year_label ? String(c.year_label) : formatOrdinalYear(calculateYearFromBatch(batchNum));
+              return (
+                <article className="record-card" key={String(c.id)}>
+                  <div className="record-card-top">
+                    <span className="badge badge-accent">{batchNum} Batch · {yearLabel}</span>
+                    <span className="record-avatar">{String(c.faculty_name).slice(0, 1).toUpperCase()}</span>
+                  </div>
+                  <h3>{String(c.faculty_name)}</h3>
+                  <p className="muted" style={{ fontSize: 12 }}>{String(c.name)}</p>
                 <dl>
                   <div>
                     <dt>Cabin / Office</dt>
@@ -705,9 +745,10 @@ function FacultyInChargesPage() {
                     <dt>Office Hours</dt>
                     <dd>{String(c.office_hours)}</dd>
                   </div>
-                </dl>
-              </article>
-            ))}
+                  </dl>
+                </article>
+              );
+            })}
           </div>
         )}
       </section>
@@ -921,8 +962,8 @@ function TimetableRouter({ user }: { user: User }) {
   return <FacultyTimetablePage user={user} />;
 }
 
-// FACULTY: "My timetable" (Weekly Mon-Sat 8 periods grid + Mark Availability)
-function FacultyTimetablePage({ user: _user }: { user?: User }) {
+// FACULTY: "My timetable" (Weekly Mon-Fri 8 periods grid + Mark Availability)
+function FacultyTimetablePage({ user: _user, isEmbedded = false }: { user?: User; isEmbedded?: boolean }) {
   const [state, setState] = useState<LoadState<{
     faculty: RecordItem | null;
     grid: Array<{ day_name: string; day_of_week: number; periods: RecordItem[] }>;
@@ -984,11 +1025,19 @@ function FacultyTimetablePage({ user: _user }: { user?: User }) {
 
   return (
     <>
-      <PageHeading
-        eyebrow="FACULTY WORKSPACE"
-        title="My Timetable"
-        description="Weekly schedule of your published classes and free periods. Click any free period to mark your reported availability."
-      />
+      {!isEmbedded ? (
+        <PageHeading
+          eyebrow="FACULTY WORKSPACE"
+          title="My Timetable"
+          description="Weekly schedule of your published classes and free periods. Click any free period to mark your reported availability."
+        />
+      ) : (
+        <div style={{ marginTop: 24, marginBottom: 12 }}>
+          <p className="eyebrow">WEEKLY SCHEDULE</p>
+          <h2>Published Weekly Timetable</h2>
+          <p className="muted" style={{ fontSize: 13 }}>Weekly schedule of your published classes and free periods.</p>
+        </div>
+      )}
 
       {notice && <div className="notice" role="status">{notice}</div>}
 
@@ -1008,6 +1057,33 @@ function FacultyTimetablePage({ user: _user }: { user?: User }) {
             <b>{String(faculty.full_name)} ({String(faculty.designation || 'Faculty')})</b>
             <span>Cabin: {String(faculty.cabin || 'Not recorded')}</span>
           </div>
+
+          {(() => {
+            const taughtClassesMap = new Map<string, string>();
+            grid.forEach((row) => {
+              row.periods.forEach((slot) => {
+                if (slot.is_taught && slot.class_name) {
+                  const code = String(slot.class_name);
+                  if (!taughtClassesMap.has(code)) {
+                    const bLabel = slot.batch ? formatBatchWithYear(Number(slot.batch)) : '';
+                    taughtClassesMap.set(code, bLabel);
+                  }
+                }
+              });
+            });
+            const taughtClasses = Array.from(taughtClassesMap.entries());
+            if (taughtClasses.length === 0) return null;
+            return (
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 10 }}>
+                <span className="muted" style={{ fontSize: 12 }}>Classes taught ({getAcademicYearLabel()}):</span>
+                {taughtClasses.map(([code, bLabel]) => (
+                  <span key={code} className="badge badge-neutral">
+                    {code}{bLabel ? ` · ${bLabel}` : ''}
+                  </span>
+                ))}
+              </div>
+            );
+          })()}
 
           {/* Availability Edit Modal / Form */}
           {selectedSlot && (
@@ -1077,7 +1153,10 @@ function FacultyTimetablePage({ user: _user }: { user?: User }) {
                         {slot.is_taught ? (
                           <div className="slot-card slot-taught">
                             <b>{String(slot.subject)}</b>
-                            <span>{String(slot.class_name)}</span>
+                            <span>
+                              {String(slot.class_name)}
+                              {slot.year_label && slot.year_label !== '—' ? ` (${String(slot.year_label)})` : ''}
+                            </span>
                             <small style={{ display: 'block' }}>Room {String(slot.room)}</small>
                           </div>
                         ) : (
@@ -1091,7 +1170,7 @@ function FacultyTimetablePage({ user: _user }: { user?: User }) {
                             }}
                             title="Click to update availability"
                           >
-                            <span style={{ fontSize: 10, color: '#888' }}>FREE PERIOD</span>
+                            <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>FREE PERIOD</span>
                             <div style={{ marginTop: 4 }}>
                               <span className={slot.status === 'Open' ? 'badge-open' : slot.status === 'Busy' ? 'badge-busy' : 'badge-neutral'}>
                                 {String(slot.status)}
@@ -1219,7 +1298,7 @@ function FacultyProfilePage({ user }: { user: User }) {
           ) : (
             <div style={{ display: 'grid', gap: 12 }}>
               {responsibilities.map((r) => (
-                <div key={String(r.id)} style={{ padding: 10, background: '#f8faf8', borderRadius: 8, border: '1px solid #e5eee6' }}>
+                <div key={String(r.id)} style={{ padding: 10, background: 'var(--bg-secondary)', borderRadius: 8, border: '1px solid var(--border)' }}>
                   <b>{String(r.name)}</b>
                   <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>{String(r.description || 'Department responsibility')}</p>
                 </div>
@@ -1228,21 +1307,57 @@ function FacultyProfilePage({ user }: { user: User }) {
           )}
         </section>
       </div>
+
+      <div style={{ marginTop: 28 }}>
+        <FacultyTimetablePage user={user} isEmbedded={true} />
+      </div>
     </>
   );
 }
 
-// AVAILABILITY PAGE (Direct reporting for Faculty, or All Faculty for HOD)
+// --------------------------------------------------------------------
+// SECTION D1: AVAILABILITY PAGE
+// --------------------------------------------------------------------
 function AvailabilityPage({ user }: { user: User }) {
-  const isHodOrAdmin = user.role === 'hod' || user.role === 'admin';
-  const [allFaculty, setAllFaculty] = useState<RecordItem[]>([]);
+  if (user.role === 'hod') {
+    return <HodAvailabilityPage user={user} />;
+  }
+  return <FacultyFreePeriodsAvailabilityPage user={user} />;
+}
+
+// HOD: Own Availability Only (Strictly two states: In cabin / Not in cabin + optional note)
+function HodAvailabilityPage({ user: _user }: { user: User }) {
+  const [status, setStatus] = useState<'In cabin' | 'Not in cabin'>('Not in cabin');
+  const [note, setNote] = useState('');
+  const [currentUpdate, setCurrentUpdate] = useState<RecordItem | null>(null);
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await api.get<RecordItem[]>('/availability/all');
-      setAllFaculty(data);
+      const schedule = await api.get<{ faculty: RecordItem | null; grid: any[] }>('/faculty/my-schedule');
+      if (schedule?.faculty?.id) {
+        const { data: updates } = await supabase
+          .from('availability_updates')
+          .select('*')
+          .eq('faculty_id', schedule.faculty.id)
+          .in('status', ['In cabin', 'Not in cabin'])
+          .order('created_at', { ascending: false })
+          .limit(1);
+        if (updates && updates.length > 0) {
+          const u = updates[0];
+          setCurrentUpdate(u);
+          setStatus(u.status === 'In cabin' ? 'In cabin' : 'Not in cabin');
+          setNote(u.note || u.message || '');
+        } else {
+          setCurrentUpdate(null);
+          setStatus('Not in cabin');
+          setNote('');
+        }
+      }
     } catch {
       // silent
     } finally {
@@ -1250,64 +1365,305 @@ function AvailabilityPage({ user }: { user: User }) {
     }
   }, []);
 
-  useEffect(() => {
-    if (isHodOrAdmin) void load();
-  }, [isHodOrAdmin, load]);
+  useEffect(() => { void load(); }, [load]);
 
-  if (!isHodOrAdmin) {
-    // If regular faculty, redirect to their timetable to mark free period availability
-    return <FacultyTimetablePage user={user} />;
-  }
+  const saveAvailability = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      await api.post('/faculty/availability', {
+        status,
+        note: note.trim() || undefined,
+      });
+      setNotice('HOD availability status updated successfully.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update availability.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const displayedStatus = currentUpdate?.status === 'In cabin' ? 'In cabin' : 'Not in cabin';
+  const displayedNote = currentUpdate?.note || currentUpdate?.message ? String(currentUpdate.note || currentUpdate.message) : '';
+  const currentBadgeClass = displayedStatus === 'In cabin' ? 'badge-open' : 'badge-neutral';
 
   return (
     <>
       <PageHeading
-        eyebrow="FACULTY AVAILABILITY"
-        title="Today's Reported Availability"
-        description="Department-wide overview of reported status and notes from faculty members."
+        eyebrow="DEPARTMENT LEADERSHIP"
+        title="Head of Department Availability"
+        description="Set and report whether you are currently in cabin for departmental consultations, meetings, and student inquiries."
       />
 
-      {loading ? (
-        <LoadingState label="Loading reported availability…" />
-      ) : allFaculty.length === 0 ? (
-        <EmptyState icon="⏱" title="No faculty records found" message="Active faculty profiles will be shown here." />
-      ) : (
-        <div className="record-grid">
-          {allFaculty.map((f) => {
-            const updates = Array.isArray(f.updates) ? (f.updates as RecordItem[]) : [];
-            return (
-              <article className="record-card" key={String(f.id)}>
-                <div className="record-card-top">
-                  <span className="record-avatar">{String(f.full_name).slice(0, 1).toUpperCase()}</span>
-                  <span className="badge">{String(f.cabin || 'Cabin —')}</span>
-                </div>
-                <h3>{String(f.full_name)}</h3>
-                <p className="muted" style={{ fontSize: 12 }}>{String(f.designation || 'Faculty')}</p>
+      {notice && <div className="notice" role="status">{notice}</div>}
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
 
-                <h4 style={{ margin: '14px 0 8px', fontSize: 13, borderTop: '1px solid #edf2ed', paddingTop: 10 }}>
-                  Today's reported updates
-                </h4>
-                {updates.length === 0 ? (
-                  <p className="muted" style={{ fontSize: 12 }}>No reported updates for today.</p>
+      {loading ? (
+        <LoadingState label="Loading current availability status…" />
+      ) : (
+        <div style={{ display: 'grid', gap: 20, maxWidth: 640 }}>
+          <section className="record-card">
+            <h2>Current Reported Status</h2>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 12 }}>
+              <span className={currentBadgeClass} style={{ fontSize: 13, padding: '6px 12px' }}>
+                {displayedStatus}
+              </span>
+              <span className="muted" style={{ fontSize: 13 }}>
+                {currentUpdate?.created_at ? `Updated: ${new Date(String(currentUpdate.created_at)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'Default status'}
+              </span>
+            </div>
+            {displayedNote ? (
+              <p style={{ marginTop: 12, padding: '8px 12px', background: 'var(--bg-secondary)', borderRadius: 6, fontSize: 13, border: '1px solid var(--border)' }}>
+                “{displayedNote}”
+              </p>
+            ) : null}
+          </section>
+
+          <form onSubmit={saveAvailability} className="upload-panel">
+            <p className="eyebrow">UPDATE HOD STATUS</p>
+            <h3 style={{ marginTop: 2, marginBottom: 16 }}>Set Your Cabin Availability</h3>
+
+            <label>
+              Reported Status
+              <select value={status} onChange={(e) => setStatus(e.target.value as 'In cabin' | 'Not in cabin')} style={{ width: '100%', marginTop: 6 }}>
+                <option value="In cabin">In cabin</option>
+                <option value="Not in cabin">Not in cabin</option>
+              </select>
+            </label>
+
+            <label style={{ marginTop: 14 }}>
+              Optional Note / Directive
+              <input
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="e.g. Available in Cabin 201 until 3:30 PM, or In Academic Council Meeting"
+                maxLength={200}
+                style={{ width: '100%', marginTop: 6 }}
+              />
+            </label>
+
+            <button className="button button-primary" disabled={busy} style={{ marginTop: 18 }}>
+              {busy ? 'Updating…' : 'Publish HOD Availability'}
+            </button>
+          </form>
+        </div>
+      )}
+    </>
+  );
+}
+
+// FACULTY: Free Periods Availability Page (Only lists free periods grouped by day)
+function FacultyFreePeriodsAvailabilityPage({ user: _user }: { user: User }) {
+  const [state, setState] = useState<LoadState<{
+    faculty: RecordItem | null;
+    free_slots: RecordItem[];
+  }>>({
+    loading: true,
+    error: '',
+    data: { faculty: null, free_slots: [] },
+  });
+
+  const [editingSlot, setEditingSlot] = useState<RecordItem | null>(null);
+  const [status, setStatus] = useState('Open');
+  const [note, setNote] = useState('');
+  const [isRecurring, setIsRecurring] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  const load = useCallback(async () => {
+    setState((s) => ({ ...s, loading: true, error: '' }));
+    try {
+      const data = await api.get<{
+        faculty: RecordItem | null;
+        free_slots: RecordItem[];
+      }>('/faculty/my-schedule');
+      setState({ loading: false, error: '', data });
+    } catch (err) {
+      setState({
+        loading: false,
+        error: err instanceof Error ? err.message : 'Unable to load timetable availability.',
+        data: { faculty: null, free_slots: [] },
+      });
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const saveAvailability = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingSlot) return;
+    setBusy(true);
+    setNotice('');
+    try {
+      await api.post('/faculty/availability', {
+        day_of_week: editingSlot.day_of_week,
+        period_number: editingSlot.period,
+        status,
+        note: note.trim() || undefined,
+        is_recurring: isRecurring,
+      });
+      setNotice(`Availability updated for ${editingSlot.day_name} Period ${editingSlot.period}.`);
+      setEditingSlot(null);
+      setNote('');
+      await load();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to save availability.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const { faculty, free_slots } = state.data;
+
+  // Group free periods by day of week (Monday to Friday)
+  const groupedDays: Array<{ dayName: string; dayIdx: number; slots: RecordItem[] }> = SCHEDULE_DAYS.map((dayCfg) => ({
+    dayName: dayCfg.name,
+    dayIdx: dayCfg.day_of_week,
+    slots: free_slots.filter((s: RecordItem) => s.day_of_week === dayCfg.day_of_week),
+  }));
+
+  return (
+    <>
+      <PageHeading
+        eyebrow="FACULTY WORKSPACE"
+        title="Free Period Availability"
+        description="Report your availability for each free period from your published timetable. Classes are protected and cannot be modified."
+      />
+
+      {notice && <div className="notice" role="status">{notice}</div>}
+
+      {state.loading ? (
+        <LoadingState label="Loading your published schedule…" />
+      ) : state.error ? (
+        <InlineError message={state.error} retry={() => void load()} />
+      ) : !faculty ? (
+        <EmptyState
+          icon="◉"
+          title="Account not linked to faculty profile"
+          message="Your login email does not match a verified faculty profile in the department database. Contact the administrator."
+        />
+      ) : (
+        <>
+          <div className="review-meta" style={{ marginBottom: 20 }}>
+            <b>{String(faculty.full_name)} ({String(faculty.designation || 'Faculty')})</b>
+            <span>Cabin: {String(faculty.cabin || 'Not recorded')}</span>
+            <span className="badge">{free_slots.length} Free Periods This Week</span>
+          </div>
+
+          {/* Form to update a specific free period */}
+          {editingSlot && (
+            <form className="upload-panel availability-form" onSubmit={saveAvailability} style={{ marginBottom: 24 }}>
+              <div className="section-title-row">
+                <div>
+                  <p className="eyebrow">UPDATE FREE PERIOD</p>
+                  <h3>{String(editingSlot.day_name)} · Period {String(editingSlot.period)} ({String(editingSlot.time)})</h3>
+                </div>
+                <button type="button" className="text-button" onClick={() => setEditingSlot(null)}>Cancel ✕</button>
+              </div>
+
+              <div className="form-grid">
+                <label>
+                  Reported Status
+                  <select value={status} onChange={(e) => setStatus(e.target.value)}>
+                    <option value="Open">Open (Available for students / mentoring)</option>
+                    <option value="Busy">Busy (Research / Grading / Review)</option>
+                  </select>
+                </label>
+
+                <label>
+                  Frequency
+                  <select value={isRecurring ? 'recurring' : 'today'} onChange={(e) => setIsRecurring(e.target.value === 'recurring')}>
+                    <option value="today">Today only</option>
+                    <option value="recurring">Recurring weekly slot</option>
+                  </select>
+                </label>
+
+                <label className="field-wide">
+                  Optional Note (e.g. "Free on paper but busy with project review")
+                  <input
+                    placeholder="e.g. In cabin for project guidance"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    maxLength={200}
+                  />
+                </label>
+              </div>
+
+              <button className="button button-primary" disabled={busy}>
+                {busy ? 'Saving…' : 'Save period availability'}
+              </button>
+            </form>
+          )}
+
+          {/* Free periods grouped by day */}
+          <div style={{ display: 'grid', gap: 20 }}>
+            {groupedDays.map(({ dayName, slots }: { dayName: string; slots: RecordItem[] }) => (
+              <section key={dayName} className="record-card" style={{ padding: '16px 20px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                  <h3 style={{ margin: 0 }}>{dayName}</h3>
+                  <span className="badge" style={{ fontSize: 11 }}>
+                    {slots.length === 0 ? 'No free periods' : `${slots.length} free ${slots.length === 1 ? 'period' : 'periods'}`}
+                  </span>
+                </div>
+
+                {slots.length === 0 ? (
+                  <p className="muted" style={{ fontSize: 12, margin: '4px 0' }}>All 8 periods scheduled with classes.</p>
                 ) : (
-                  <div style={{ display: 'grid', gap: 6 }}>
-                    {updates.map((u, i) => (
-                      <div key={i} style={{ padding: '6px 8px', background: '#f8faf8', borderRadius: 6, fontSize: 11 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                          <b>Period {String(u.period_number || 'Free')}</b>
-                          <span className={u.status === 'Open' || u.status === 'open' ? 'badge-open' : 'badge-busy'}>
-                            {String(u.status)}
-                          </span>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 12 }}>
+                    {slots.map((s: RecordItem) => {
+                      const isOpen = s.status === 'Open';
+                      const isBusy = s.status === 'Busy';
+                      return (
+                        <div
+                          key={String(s.period)}
+                          style={{
+                            padding: 12,
+                            background: 'var(--bg-main)',
+                            borderRadius: 8,
+                            border: '1px solid var(--border)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            justifyContent: 'space-between',
+                          }}
+                        >
+                          <div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                              <b>Period {String(s.period)}</b>
+                              <span className={isOpen ? 'badge-open' : isBusy ? 'badge-busy' : 'badge-neutral'}>
+                                {String(s.status)}
+                              </span>
+                            </div>
+                            <small className="muted" style={{ display: 'block', marginTop: 2 }}>{String(s.time)}</small>
+                            {s.note ? (
+                              <p style={{ margin: '8px 0 0', fontSize: 12, color: 'var(--text-secondary)' }}>
+                                “{String(s.note)}”
+                              </p>
+                            ) : null}
+                          </div>
+
+                          <button
+                            className="button button-outline"
+                            style={{ marginTop: 12, padding: '4px 8px', fontSize: 12 }}
+                            onClick={() => {
+                              setEditingSlot(s);
+                              setStatus(s.status === 'Busy' ? 'Busy' : 'Open');
+                              setNote(String(s.note || ''));
+                            }}
+                          >
+                            Update Availability ↗
+                          </button>
                         </div>
-                        {u.note || u.message ? <p style={{ margin: '3px 0 0', color: '#555' }}>"{String(u.note || u.message)}"</p> : null}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
-              </article>
-            );
-          })}
-        </div>
+              </section>
+            ))}
+          </div>
+        </>
       )}
     </>
   );
@@ -1321,7 +1677,9 @@ function HodStaffStudentsPage() {
     staff_total: number;
     staff_by_designation: Record<string, number>;
     students_total: number;
+    academic_year?: string;
     students_by_year: Record<string, number>;
+    students_by_batch?: Record<string, number>;
     students_by_section: Record<string, number>;
   } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1371,17 +1729,28 @@ function HodStaffStudentsPage() {
         </section>
 
         <section className="record-card">
-          <h2>Students by Academic Year</h2>
+          <h2>Students by Academic Year ({data.academic_year || getAcademicYearLabel()})</h2>
           <dl>
-            <div><dt>1st Year (Freshmen)</dt><dd><b>{data.students_by_year['1'] || 0}</b> students</dd></div>
-            <div><dt>2nd Year (Sophomores)</dt><dd><b>{data.students_by_year['2'] || 0}</b> students</dd></div>
-            <div><dt>3rd Year (Juniors)</dt><dd><b>{data.students_by_year['3'] || 0}</b> students</dd></div>
-            <div><dt>4th Year (Seniors)</dt><dd><b>{data.students_by_year['4'] || 0}</b> students</dd></div>
+            <div><dt>1st Year</dt><dd><b>{data.students_by_year['1'] || 0}</b> students</dd></div>
+            <div><dt>2nd Year</dt><dd><b>{data.students_by_year['2'] || 0}</b> students</dd></div>
+            <div><dt>3rd Year</dt><dd><b>{data.students_by_year['3'] || 0}</b> students</dd></div>
+            <div><dt>4th Year</dt><dd><b>{data.students_by_year['4'] || 0}</b> students</dd></div>
           </dl>
+
+          {data.students_by_batch && Object.keys(data.students_by_batch).length > 0 && (
+            <>
+              <h2 style={{ marginTop: 20 }}>Admission Batch Breakdown</h2>
+              <dl>
+                {Object.entries(data.students_by_batch).map(([bLabel, count]) => (
+                  <div key={bLabel}><dt>{bLabel}</dt><dd><b>{count}</b> students</dd></div>
+                ))}
+              </dl>
+            </>
+          )}
 
           {Object.keys(data.students_by_section).length > 0 && (
             <>
-              <h2 style={{ marginTop: 20 }}>Section Breakdown</h2>
+              <h2 style={{ marginTop: 20 }}>Class & Section Breakdown</h2>
               <dl>
                 {Object.entries(data.students_by_section).map(([sec, count]) => (
                   <div key={sec}><dt>{sec}</dt><dd><b>{count}</b> students</dd></div>
@@ -1396,79 +1765,280 @@ function HodStaffStudentsPage() {
 }
 
 // --------------------------------------------------------------------
-// SECTION D3: HOD YEAR-WISE IN-CHARGES
+// SECTION D3: HOD BATCH-WISE IN-CHARGES & CUSTOM ACADEMIC ROLES
 // --------------------------------------------------------------------
 function HodYearInChargesPage() {
-  const [inCharges, setInCharges] = useState<{ year_coordinators: RecordItem[]; other_in_charges: RecordItem[] }>({
-    year_coordinators: [],
+  const [inCharges, setInCharges] = useState<{
+    batches: number[];
+    batch_coordinators: RecordItem[];
+    custom_in_charges: RecordItem[];
+    other_in_charges: RecordItem[];
+  }>({
+    batches: [],
+    batch_coordinators: [],
+    custom_in_charges: [],
     other_in_charges: [],
   });
   const [facultyList, setFacultyList] = useState<RecordItem[]>([]);
-  const [assigningYear, setAssigningYear] = useState<number | null>(null);
+  const [history, setHistory] = useState<RecordItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Assign/Reassign panel state
+  const [assignTarget, setAssignTarget] = useState<{
+    responsibility_id?: string;
+    batch?: number;
+    role_name: string;
+    current_faculty_id?: string;
+    current_faculty_name?: string;
+  } | null>(null);
   const [selectedFacultyId, setSelectedFacultyId] = useState('');
+
+  // Create custom role panel state
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [newRoleName, setNewRoleName] = useState('');
+  const [newRoleScope, setNewRoleScope] = useState<string>('');
+  const [newRoleDesc, setNewRoleDesc] = useState('');
+  const [newRoleFacultyId, setNewRoleFacultyId] = useState('');
+
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
 
   const load = useCallback(async () => {
     try {
-      const [ic, fac] = await Promise.all([
-        api.get<{ year_coordinators: RecordItem[]; other_in_charges: RecordItem[] }>('/in-charges'),
+      const [ic, fac, hist] = await Promise.all([
+        api.get<{
+          batches?: number[];
+          batch_coordinators?: RecordItem[];
+          year_coordinators?: RecordItem[];
+          custom_in_charges: RecordItem[];
+          other_in_charges: RecordItem[];
+        }>('/in-charges'),
         api.get<RecordItem[]>('/faculty'),
+        api.get<RecordItem[]>('/hod/responsibility-history'),
       ]);
-      setInCharges(ic);
+      setInCharges({
+        batches: ic.batches || [],
+        batch_coordinators: ic.batch_coordinators || ic.year_coordinators || [],
+        custom_in_charges: ic.custom_in_charges || [],
+        other_in_charges: ic.other_in_charges || [],
+      });
       setFacultyList(recordsFrom(fac));
-    } catch {
-      // silent
+      setHistory(recordsFrom(hist));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load in-charges and history.');
+    } finally {
+      setLoading(false);
     }
   }, []);
 
   useEffect(() => { void load(); }, [load]);
 
-  const saveAssignment = async (e: FormEvent) => {
+  // Create new custom in-charge role
+  const handleCreateRole = async (e: FormEvent) => {
     e.preventDefault();
-    if (!assigningYear || !selectedFacultyId) return;
+    if (!newRoleName.trim()) return;
     setBusy(true);
     setNotice('');
+    setError('');
     try {
-      await api.post('/hod/assign-year-coordinator', {
-        year_scope: assigningYear,
-        faculty_id: selectedFacultyId,
+      await api.post('/hod/create-in-charge-role', {
+        role_name: newRoleName.trim(),
+        description: newRoleDesc.trim() || undefined,
+        year_scope: newRoleScope ? Number(newRoleScope) : null,
+        faculty_id: newRoleFacultyId || undefined,
       });
-      setNotice(`Assigned Year ${assigningYear} Coordinator.`);
-      setAssigningYear(null);
-      setSelectedFacultyId('');
+      setNotice(`Created academic in-charge role: "${newRoleName.trim()}".`);
+      setShowCreateForm(false);
+      setNewRoleName('');
+      setNewRoleScope('');
+      setNewRoleDesc('');
+      setNewRoleFacultyId('');
       await load();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Unable to assign coordinator.');
+      setError(err instanceof Error ? err.message : 'Failed to create role.');
     } finally {
       setBusy(false);
     }
   };
 
-  const years = [1, 2, 3, 4];
+  // Assign or reassign faculty for any role
+  const handleSaveAssignment = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!assignTarget || !selectedFacultyId) return;
+    setBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      if (assignTarget.responsibility_id) {
+        await api.post('/hod/assign-in-charge', {
+          responsibility_id: assignTarget.responsibility_id,
+          faculty_id: selectedFacultyId,
+        });
+      } else if (assignTarget.batch) {
+        await api.post('/hod/assign-batch-coordinator', {
+          batch: assignTarget.batch,
+          faculty_id: selectedFacultyId,
+        });
+      }
+      setNotice(`Assigned faculty to "${assignTarget.role_name}".`);
+      setAssignTarget(null);
+      setSelectedFacultyId('');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to assign role.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Remove assigned faculty from any role
+  const handleRemoveAssignment = async (respId: string, roleTitle: string) => {
+    if (!window.confirm(`Are you sure you want to remove the assigned faculty from "${roleTitle}"?`)) return;
+    setBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      await api.post('/hod/remove-in-charge', { responsibility_id: respId });
+      setNotice(`Removed faculty assignment from "${roleTitle}".`);
+      if (assignTarget?.responsibility_id === respId) {
+        setAssignTarget(null);
+      }
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove faculty.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Delete / Deactivate custom role
+  const handleDeleteRole = async (respId: string, roleTitle: string) => {
+    if (!window.confirm(`Are you sure you want to delete the role "${roleTitle}"?`)) return;
+    setBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      await api.post('/hod/delete-in-charge-role', { responsibility_id: respId });
+      setNotice(`Deactivated in-charge role: "${roleTitle}".`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete role.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const batches = inCharges.batches || [];
+  const customRoles = inCharges.custom_in_charges || [];
 
   return (
     <>
       <PageHeading
         eyebrow="DEPARTMENT ADMINISTRATION"
-        title="Year-Wise In-Charges"
-        description="See and assign which faculty member coordinates each year (1st, 2nd, 3rd, 4th). Exactly one coordinator per year."
+        title="Academic In-Charges & Batch Coordinators"
+        description="Assign admission batch coordinators (derived from active class codes) and custom departmental in-charge roles."
+        action={
+          <button
+            className={`button ${showCreateForm ? 'button-outline' : 'button-primary'}`}
+            onClick={() => {
+              setShowCreateForm((v) => !v);
+              setAssignTarget(null);
+            }}
+          >
+            {showCreateForm ? '✕ Close Form' : '+ Create Named In-Charge Role'}
+          </button>
+        }
       />
 
       {notice && <div className="notice" role="status">{notice}</div>}
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
 
-      {assigningYear && (
-        <form className="upload-panel" onSubmit={saveAssignment} style={{ marginBottom: 20 }}>
+      {/* PANEL 1: CREATE NEW CUSTOM IN-CHARGE ROLE */}
+      {showCreateForm && (
+        <form className="upload-panel" onSubmit={handleCreateRole} style={{ marginBottom: 24 }}>
           <div className="section-title-row">
             <div>
-              <p className="eyebrow">ASSIGN COORDINATOR</p>
-              <h3>Assign Coordinator for Academic Year {assigningYear}</h3>
+              <p className="eyebrow">NEW ACADEMIC IN-CHARGE ROLE</p>
+              <h3>Create Custom Department Role</h3>
             </div>
-            <button type="button" className="text-button" onClick={() => setAssigningYear(null)}>Cancel ✕</button>
+            <button type="button" className="text-button" onClick={() => setShowCreateForm(false)}>Cancel ✕</button>
           </div>
 
+          <div className="form-grid">
+            <label className="field-wide">
+              Role Title (e.g. Non-CGPA Overall Coordinator, Non-CGPA Group 3 Coordinator) *
+              <input
+                required
+                value={newRoleName}
+                onChange={(e) => setNewRoleName(e.target.value)}
+                placeholder="e.g. Non-CGPA Overall Coordinator"
+              />
+            </label>
+
+            <label>
+              Admission Batch Scope (Optional)
+              <select value={newRoleScope} onChange={(e) => setNewRoleScope(e.target.value)}>
+                <option value="">General / All Batches</option>
+                {batches.map((b) => (
+                  <option key={b} value={String(b)}>
+                    {formatBatchWithYear(b)}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              Initial Assigned Faculty (Optional)
+              <select value={newRoleFacultyId} onChange={(e) => setNewRoleFacultyId(e.target.value)}>
+                <option value="">Leave unassigned for now</option>
+                {facultyList.map((f) => (
+                  <option key={String(f.id)} value={String(f.id)}>
+                    {String(f.full_name)} ({String(f.designation || 'Faculty')})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="field-wide">
+              Description / Scope of Responsibility
+              <textarea
+                value={newRoleDesc}
+                onChange={(e) => setNewRoleDesc(e.target.value)}
+                rows={2}
+                placeholder="e.g. Oversees non-CGPA course registration, credit validation, and student progress."
+              />
+            </label>
+          </div>
+
+          <button className="button button-primary" disabled={busy || !newRoleName.trim()} style={{ marginTop: 14 }}>
+            {busy ? 'Creating…' : 'Create In-Charge Role'}
+          </button>
+        </form>
+      )}
+
+      {/* PANEL 2: ASSIGN / REASSIGN FACULTY TO ROLE */}
+      {assignTarget && (
+        <form className="upload-panel" onSubmit={handleSaveAssignment} style={{ marginBottom: 24 }}>
+          <div className="section-title-row">
+            <div>
+              <p className="eyebrow">ASSIGN / REASSIGN ROLE</p>
+              <h3>{assignTarget.role_name}</h3>
+            </div>
+            <button type="button" className="text-button" onClick={() => setAssignTarget(null)}>Cancel ✕</button>
+          </div>
+
+          {assignTarget.current_faculty_name && assignTarget.current_faculty_name !== 'Unassigned' && (
+            <div style={{ margin: '8px 0 14px', padding: '8px 12px', background: 'var(--bg-secondary)', borderRadius: 6, fontSize: 13, border: '1px solid var(--border)' }}>
+              Currently assigned: <b>{assignTarget.current_faculty_name}</b>
+              <span className="muted" style={{ display: 'block', fontSize: 11, marginTop: 2 }}>
+                Selecting a new faculty member will reassign the role and automatically log a history record.
+              </span>
+            </div>
+          )}
+
           <label>
-            Select Faculty Member
+            Select Faculty Member *
             <select
               required
               value={selectedFacultyId}
@@ -1484,44 +2054,232 @@ function HodYearInChargesPage() {
             </select>
           </label>
 
-          <button className="button button-primary" disabled={busy || !selectedFacultyId} style={{ marginTop: 12 }}>
-            {busy ? 'Assigning…' : `Confirm Year ${assigningYear} Coordinator`}
-          </button>
+          <div style={{ display: 'flex', gap: 10, marginTop: 14 }}>
+            <button className="button button-primary" disabled={busy || !selectedFacultyId}>
+              {busy ? 'Saving…' : 'Confirm Assignment'}
+            </button>
+            {assignTarget.responsibility_id && assignTarget.current_faculty_id && (
+              <button
+                type="button"
+                className="button button-outline"
+                style={{ color: 'var(--error-text)', borderColor: 'var(--error-border)' }}
+                disabled={busy}
+                onClick={() => void handleRemoveAssignment(assignTarget.responsibility_id!, assignTarget.role_name)}
+              >
+                Remove Faculty from Role
+              </button>
+            )}
+          </div>
         </form>
       )}
 
-      <div className="record-grid">
-        {years.map((y) => {
-          const coord = inCharges.year_coordinators.find((c) => Number(c.year_scope) === y);
-          return (
-            <article className="record-card" key={y}>
-              <div className="record-card-top">
-                <span className="badge badge-gold">Year {y} Coordinator</span>
-                <span className="record-avatar">{coord ? String(coord.faculty_name).slice(0, 1).toUpperCase() : '?'}</span>
+      {loading ? (
+        <LoadingState label="Loading in-charge roles…" />
+      ) : (
+        <>
+          {/* SECTION 1: BATCH COORDINATORS (DERIVED FROM CLASS CODES) */}
+          <div style={{ marginBottom: 28 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div>
+                <p className="eyebrow">ADMISSION BATCH COORDINATORS</p>
+                <h2 style={{ margin: 0 }}>Batch-Wise Coordinators ({getAcademicYearLabel()})</h2>
               </div>
-              <h3>{coord ? String(coord.faculty_name) : 'Unassigned'}</h3>
-              <p className="muted" style={{ fontSize: 12 }}>{coord ? String(coord.name) : `Coordinates Year ${y} operations`}</p>
+            </div>
 
-              <dl>
-                <div><dt>Cabin</dt><dd>{coord ? String(coord.cabin) : '—'}</dd></div>
-                <div><dt>Email</dt><dd>{coord ? String(coord.email) : '—'}</dd></div>
-                <div><dt>Office hours</dt><dd>{coord ? String(coord.office_hours) : '—'}</dd></div>
-              </dl>
+            {batches.length === 0 ? (
+              <EmptyState
+                icon="▤"
+                title="No admission batches detected"
+                message="Upload a timetable or student records with class codes (e.g. 24S01, 25S09) to assign batch coordinators."
+              />
+            ) : (
+              <div className="record-grid">
+                {batches.map((b) => {
+                  const coord = inCharges.batch_coordinators.find((c) => Number(c.batch || c.year_scope) === b);
+                  const yearLabel = formatOrdinalYear(calculateYearFromBatch(b));
+                  return (
+                    <article className="record-card" key={b}>
+                      <div className="record-card-top">
+                        <span className="badge badge-accent">{b} Batch · {yearLabel}</span>
+                        <span className="record-avatar">{coord && coord.faculty_name !== 'Unassigned' ? String(coord.faculty_name).slice(0, 1).toUpperCase() : '?'}</span>
+                      </div>
+                      <h3>{coord ? String(coord.faculty_name) : 'Unassigned'}</h3>
+                      <p className="muted" style={{ fontSize: 12 }}>
+                        {coord ? String(coord.name) : `${b} Batch Coordinator (${yearLabel})`}
+                      </p>
 
-              <button
-                className="button button-outline"
-                style={{ width: '100%', marginTop: 12 }}
-                onClick={() => {
-                  setAssigningYear(y);
-                  setSelectedFacultyId(coord?.faculty_id ? String(coord.faculty_id) : '');
-                }}
-              >
-                {coord ? 'Change Coordinator' : 'Assign Coordinator'} ↗
-              </button>
-            </article>
-          );
-        })}
-      </div>
+                      <dl>
+                        <div><dt>Cabin</dt><dd>{coord ? String(coord.cabin) : '—'}</dd></div>
+                        <div><dt>Email</dt><dd>{coord ? String(coord.email) : '—'}</dd></div>
+                        <div><dt>Office hours</dt><dd>{coord ? String(coord.office_hours) : '—'}</dd></div>
+                      </dl>
+
+                      <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                        <button
+                          className="button button-outline"
+                          style={{ flex: 1 }}
+                          onClick={() => {
+                            setAssignTarget({
+                              responsibility_id: coord?.id ? String(coord.id) : undefined,
+                              batch: b,
+                              role_name: `${b} Batch Coordinator`,
+                              current_faculty_id: coord?.faculty_id ? String(coord.faculty_id) : undefined,
+                              current_faculty_name: coord?.faculty_name ? String(coord.faculty_name) : undefined,
+                            });
+                            setSelectedFacultyId(coord?.faculty_id ? String(coord.faculty_id) : '');
+                            setShowCreateForm(false);
+                          }}
+                        >
+                          {coord && coord.faculty_name !== 'Unassigned' ? 'Change' : 'Assign'} ↗
+                        </button>
+                        {coord?.id && coord.faculty_name !== 'Unassigned' && (
+                          <button
+                            className="button button-outline"
+                            style={{ padding: '6px 10px', color: 'var(--error-text)', borderColor: 'var(--error-border)' }}
+                            title="Remove coordinator"
+                            onClick={() => void handleRemoveAssignment(String(coord.id), `${b} Batch Coordinator`)}
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* SECTION 2: CUSTOM ACADEMIC IN-CHARGES */}
+          <div style={{ marginBottom: 32 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div>
+                <p className="eyebrow">CUSTOM IN-CHARGE ROLES</p>
+                <h2 style={{ margin: 0 }}>Departmental Academic In-Charges</h2>
+                <p className="muted" style={{ fontSize: 13, margin: '2px 0 0' }}>
+                  Specialized academic coordinators (e.g. Non-CGPA Overall Coordinator, Non-CGPA Group 3 Coordinator).
+                </p>
+              </div>
+            </div>
+
+            {customRoles.length === 0 ? (
+              <div className="upload-panel" style={{ textAlign: 'center', padding: '24px 16px' }}>
+                <p className="muted" style={{ margin: 0 }}>No custom academic in-charge roles created yet.</p>
+                <button
+                  className="button button-primary"
+                  style={{ marginTop: 12 }}
+                  onClick={() => setShowCreateForm(true)}
+                >
+                  + Create First Custom Role
+                </button>
+              </div>
+            ) : (
+              <div className="record-grid">
+                {customRoles.map((r) => (
+                  <article className="record-card" key={String(r.id)}>
+                    <div className="record-card-top">
+                      <span className="badge badge-neutral">
+                        {r.batch || r.year_scope ? formatBatchWithYear(Number(r.batch || r.year_scope)) : 'Department-Wide'}
+                      </span>
+                      <span className="record-avatar">{r.faculty_name !== 'Unassigned' ? String(r.faculty_name).slice(0, 1).toUpperCase() : '?'}</span>
+                    </div>
+                    <h3>{String(r.name)}</h3>
+                    <p className="muted" style={{ fontSize: 12 }}>{String(r.description || 'Assigned in-charge responsibility')}</p>
+
+                    <dl style={{ marginTop: 8 }}>
+                      <div><dt>Assigned Faculty</dt><dd><b>{String(r.faculty_name)}</b></dd></div>
+                      <div><dt>Cabin</dt><dd>{String(r.cabin)}</dd></div>
+                      <div><dt>Email</dt><dd>{String(r.email)}</dd></div>
+                      <div><dt>Office hours</dt><dd>{String(r.office_hours)}</dd></div>
+                    </dl>
+
+                    <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                      <button
+                        className="button button-outline"
+                        style={{ flex: 1 }}
+                        onClick={() => {
+                          setAssignTarget({
+                            responsibility_id: String(r.id),
+                            role_name: String(r.name),
+                            current_faculty_id: r.faculty_id ? String(r.faculty_id) : undefined,
+                            current_faculty_name: r.faculty_name ? String(r.faculty_name) : undefined,
+                          });
+                          setSelectedFacultyId(r.faculty_id ? String(r.faculty_id) : '');
+                          setShowCreateForm(false);
+                        }}
+                      >
+                        {r.faculty_name !== 'Unassigned' ? 'Change' : 'Assign'} ↗
+                      </button>
+                      {r.faculty_name !== 'Unassigned' && (
+                        <button
+                          className="button button-outline"
+                          style={{ padding: '6px 10px', color: 'var(--error-text)', borderColor: 'var(--error-border)' }}
+                          title="Remove assigned faculty"
+                          onClick={() => void handleRemoveAssignment(String(r.id), String(r.name))}
+                        >
+                          ✕
+                        </button>
+                      )}
+                      <button
+                        className="button button-outline"
+                        style={{ padding: '6px 10px', color: 'var(--text-secondary)' }}
+                        title="Delete this role"
+                        onClick={() => void handleDeleteRole(String(r.id), String(r.name))}
+                      >
+                        🗑
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* SECTION 3: ROLE REASSIGNMENT HISTORY (VISIBLE ONLY TO HOD) */}
+          <div style={{ marginTop: 36 }}>
+            <div style={{ marginBottom: 12 }}>
+              <p className="eyebrow">AUDIT TRAIL (EXCLUSIVE TO HOD)</p>
+              <h2 style={{ margin: 0 }}>Role Reassignment History</h2>
+              <p className="muted" style={{ fontSize: 13, margin: '2px 0 0' }}>
+                Chronological log of role transitions between faculty members. Visible only to department leadership; never visible to students or faculty.
+              </p>
+            </div>
+
+            {history.length === 0 ? (
+              <div className="upload-panel" style={{ padding: '16px 20px' }}>
+                <p className="muted" style={{ margin: 0 }}>No role reassignments recorded yet. When a role is reassigned from one faculty member to another, history is automatically logged here.</p>
+              </div>
+            ) : (
+              <div className="timetable-grid-wrap">
+                <table className="timetable-grid-table">
+                  <thead>
+                    <tr>
+                      <th>Date & Time</th>
+                      <th>In-Charge Role</th>
+                      <th>Previous Faculty</th>
+                      <th>New Faculty</th>
+                      <th>Changed By</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {history.map((h) => (
+                      <tr key={String(h.id)}>
+                        <td style={{ fontSize: 12 }}>
+                          {new Date(String(h.changed_at)).toLocaleDateString()} {new Date(String(h.changed_at)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </td>
+                        <td><b>{String(h.role_name)}</b></td>
+                        <td style={{ color: 'var(--text-secondary)' }}>{String(h.old_faculty_name)}</td>
+                        <td style={{ color: 'var(--primary-blue)', fontWeight: 600 }}>{String(h.new_faculty_name)}</td>
+                        <td style={{ fontSize: 12 }}>{String(h.changed_by_name || 'HOD')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      )}
     </>
   );
 }
@@ -1819,11 +2577,48 @@ function ManageResourcesPage() {
 function AdminDirectoryPage() {
   const [tab, setTab] = useState<'faculty' | 'students'>('faculty');
   const [faculty, setFaculty] = useState<RecordItem[]>([]);
+  const [students, setStudents] = useState<RecordItem[]>([]);
+  const [panelMode, setPanelMode] = useState<'none' | 'bulk' | 'single'>('none');
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+
+  // Bulk import state
+  const [bulkFile, setBulkFile] = useState<File | null>(null);
+  const [previewRows, setPreviewRows] = useState<Array<{ rowNum: number; data: Record<string, any>; errors: string[]; isValid: boolean }>>([]);
+  const [importBusy, setImportBusy] = useState(false);
+
+  // Single add state - Faculty
+  const [facAliasOrEmail, setFacAliasOrEmail] = useState('');
+  const [facName, setFacName] = useState('');
+  const [facDesignation, setFacDesignation] = useState('');
+  const [facCabin, setFacCabin] = useState('');
+  const [facPhone, setFacPhone] = useState('');
+  const [facOfficeHours, setFacOfficeHours] = useState('');
+  const [singleBusy, setSingleBusy] = useState(false);
+
+  // Single add state - Student
+  const [stuRegNo, setStuRegNo] = useState('');
+  const [stuName, setStuName] = useState('');
+  const [stuClassCode, setStuClassCode] = useState('');
+  const [stuYear, setStuYear] = useState('3');
+
+  // Edit Faculty state
+  const [editingFaculty, setEditingFaculty] = useState<RecordItem | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDesignation, setEditDesignation] = useState('');
+  const [editCabin, setEditCabin] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editOfficeHours, setEditOfficeHours] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const fac = await api.get<RecordItem[]>('/faculty');
+      const [fac, stu] = await Promise.all([
+        api.get<RecordItem[]>('/faculty'),
+        api.get<RecordItem[]>('/students'),
+      ]);
       setFaculty(recordsFrom(fac));
+      setStudents(recordsFrom(stu));
     } catch {
       // silent
     }
@@ -1831,44 +2626,645 @@ function AdminDirectoryPage() {
 
   useEffect(() => { void load(); }, [load]);
 
+  // Handle parsing of CSV or XLSX for bulk import
+  const onFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBulkFile(file);
+    setNotice('');
+    setError('');
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array' });
+      const firstSheetName = workbook.SheetNames[0];
+      if (!firstSheetName) {
+        setError('No sheet found in workbook.');
+        setPreviewRows([]);
+        return;
+      }
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets[firstSheetName], { defval: '' });
+      if (rawRows.length === 0) {
+        setError('No data rows found in uploaded file.');
+        setPreviewRows([]);
+        return;
+      }
+
+      const parsedList: Array<{ rowNum: number; data: Record<string, any>; errors: string[]; isValid: boolean }> = [];
+      const seenUnique = new Set<string>();
+
+      if (tab === 'faculty') {
+        rawRows.forEach((r, idx) => {
+          const rowNum = idx + 2;
+          const norm: Record<string, string> = {};
+          Object.entries(r).forEach(([k, v]) => {
+            const cleanKey = k.toLowerCase().trim().replace(/[^a-z0-9_]/g, '_');
+            norm[cleanKey] = String(v ?? '').trim();
+          });
+
+          const aliasOrEmail = norm['alias_or_email'] || norm['alias'] || norm['faculty_alias'] || norm['email'] || norm['official_email'] || norm['faculty_id'] || '';
+          const displayName = norm['display_name'] || norm['name'] || norm['full_name'] || norm['faculty_name'] || norm['staff_name'] || '';
+          const designation = norm['designation'] || norm['title'] || norm['role'] || 'Faculty';
+          const cabin = norm['cabin'] || norm['office'] || norm['room'] || norm['cabin_number'] || '';
+          const phone = norm['phone'] || norm['mobile'] || norm['contact'] || '';
+          const officeHours = norm['office_hours'] || norm['visiting_hours'] || '';
+
+          const errors: string[] = [];
+          if (!aliasOrEmail) errors.push('Missing alias or email');
+          if (!displayName) errors.push('Missing display name');
+
+          const uniqueKey = aliasOrEmail.toLowerCase();
+          if (uniqueKey) {
+            if (seenUnique.has(uniqueKey)) {
+              errors.push(`Duplicate alias/email in file: ${aliasOrEmail}`);
+            } else {
+              seenUnique.add(uniqueKey);
+            }
+          }
+
+          parsedList.push({
+            rowNum,
+            data: { alias_or_email: aliasOrEmail, display_name: displayName, designation, cabin, phone, office_hours: officeHours },
+            errors,
+            isValid: errors.length === 0,
+          });
+        });
+      } else {
+        // Students tab
+        rawRows.forEach((r, idx) => {
+          const rowNum = idx + 2;
+          const norm: Record<string, string> = {};
+          Object.entries(r).forEach(([k, v]) => {
+            const cleanKey = k.toLowerCase().trim().replace(/[^a-z0-9_]/g, '_');
+            norm[cleanKey] = String(v ?? '').trim();
+          });
+
+          const regNo = norm['register_number'] || norm['reg_no'] || norm['reg_number'] || norm['student_id'] || norm['roll_number'] || norm['roll_no'] || '';
+          const name = norm['name'] || norm['student_name'] || norm['display_name'] || norm['full_name'] || '';
+          const classCode = (norm['class_code'] || norm['class'] || norm['section'] || '').toUpperCase();
+          const batch = extractBatchFromClassCode(classCode);
+          const graduated = batch ? isBatchGraduated(batch) : false;
+          const derivedYear = batch ? calculateYearFromBatch(batch) : null;
+          const fallbackYearStr = norm['year'] || norm['academic_year'] || '';
+          const fallbackYear = fallbackYearStr ? parseInt(fallbackYearStr, 10) : NaN;
+          const yearNum = graduated ? null : (derivedYear ?? (isNaN(fallbackYear) ? null : fallbackYear));
+
+          const errors: string[] = [];
+          if (!regNo) errors.push('Missing register_number');
+          if (!name) errors.push('Missing student name');
+          if (!classCode) errors.push('Missing class_code');
+          if (!graduated && (yearNum === null || yearNum < 1)) errors.push('Cannot derive batch/year from class_code (expected e.g. 24S01)');
+
+          const uniqueKey = regNo.toLowerCase();
+          if (uniqueKey) {
+            if (seenUnique.has(uniqueKey)) {
+              errors.push(`Duplicate register_number in file: ${regNo}`);
+            } else {
+              seenUnique.add(uniqueKey);
+            }
+          }
+
+          parsedList.push({
+            rowNum,
+            data: {
+              register_number: regNo,
+              name,
+              class_code: classCode,
+              batch,
+              is_graduated: graduated,
+              year: yearNum,
+              year_label: graduated ? 'Graduated' : (yearNum ? formatOrdinalYear(yearNum) : '—'),
+              email: `${regNo}@klu.ac.in`,
+            },
+            errors,
+            isValid: errors.length === 0,
+          });
+        });
+      }
+
+      setPreviewRows(parsedList);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error reading spreadsheet file.');
+    }
+  };
+
+  const commitBulkImport = async () => {
+    const validRows = previewRows.filter((r) => r.isValid).map((r) => r.data);
+    if (validRows.length === 0) {
+      setError('No valid rows to commit.');
+      return;
+    }
+    setImportBusy(true);
+    setNotice('');
+    setError('');
+
+    try {
+      if (tab === 'faculty') {
+        const res = await api.post<{ count: number }>('/bulk-import/faculty', validRows);
+        setNotice(`Successfully imported ${res.count} faculty records.`);
+      } else {
+        const res = await api.post<{ count: number }>('/bulk-import/students', validRows);
+        setNotice(`Successfully imported ${res.count} student records (email: {reg}@klu.ac.in).`);
+      }
+      setPreviewRows([]);
+      setBulkFile(null);
+      setPanelMode('none');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to commit import.');
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const submitSingleFaculty = async (e: FormEvent) => {
+    e.preventDefault();
+    setSingleBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      await api.post('/faculty', {
+        alias_or_email: facAliasOrEmail.trim(),
+        display_name: facName.trim(),
+        designation: facDesignation.trim() || 'Faculty',
+        cabin: facCabin.trim(),
+        phone: facPhone.trim(),
+        office_hours: facOfficeHours.trim(),
+      });
+      setNotice(`Faculty record "${facName}" created successfully.`);
+      setFacAliasOrEmail(''); setFacName(''); setFacDesignation(''); setFacCabin(''); setFacPhone(''); setFacOfficeHours('');
+      setPanelMode('none');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create faculty record.');
+    } finally {
+      setSingleBusy(false);
+    }
+  };
+
+  const submitSingleStudent = async (e: FormEvent) => {
+    e.preventDefault();
+    setSingleBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      const normalizedClassCode = stuClassCode.trim().toUpperCase();
+      const batch = extractBatchFromClassCode(normalizedClassCode);
+      const graduated = batch ? isBatchGraduated(batch) : false;
+      const calculatedYear = graduated ? null : (batch ? calculateYearFromBatch(batch) : (parseInt(stuYear, 10) || 1));
+      await api.post('/students', {
+        register_number: stuRegNo.trim(),
+        name: stuName.trim(),
+        class_code: normalizedClassCode,
+        year: calculatedYear ?? undefined,
+      });
+      setNotice(`Student "${stuName}" (${stuRegNo}@klu.ac.in) created successfully.`);
+      setStuRegNo(''); setStuName(''); setStuClassCode(''); setStuYear('3');
+      setPanelMode('none');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create student record.');
+    } finally {
+      setSingleBusy(false);
+    }
+  };
+
+  const openFacultyEdit = (f: RecordItem) => {
+    setEditingFaculty(f);
+    setEditName(String(f.full_name || ''));
+    setEditDesignation(String(f.designation || 'Faculty'));
+    setEditCabin(String(f.cabin || ''));
+    setEditPhone(String(f.phone || ''));
+    setEditOfficeHours(String(f.office_hours || ''));
+  };
+
+  const saveFacultyEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingFaculty?.id) return;
+    setEditBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      await api.patch(`/faculty/${editingFaculty.id}`, {
+        full_name: editName.trim(),
+        designation: editDesignation.trim(),
+        cabin: editCabin.trim(),
+        phone: editPhone.trim(),
+        office_hours: editOfficeHours.trim(),
+      });
+      setNotice(`Updated details for "${editName}".`);
+      setEditingFaculty(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update faculty details.');
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const validCount = previewRows.filter((r) => r.isValid).length;
+  const errorRows = previewRows.filter((r) => !r.isValid);
+
   return (
     <>
       <PageHeading
         eyebrow="ADMINISTRATION DIRECTORY"
         title="Faculty & Student Data"
-        description="View registered faculty and student academic mappings in the department."
+        description="Manage official departmental faculty directories, student register numbers, cabin assignments, and bulk academic uploads."
         action={
-          <Link to="/app/admin" className="button button-primary">+ Add New User Account ↗</Link>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              className={`button ${panelMode === 'bulk' ? 'button-outline' : 'button-primary'}`}
+              onClick={() => setPanelMode((m) => (m === 'bulk' ? 'none' : 'bulk'))}
+            >
+              {panelMode === 'bulk' ? '✕ Close Import' : '📥 Upload CSV/Excel'}
+            </button>
+            <button
+              className="button button-outline"
+              onClick={() => setPanelMode((m) => (m === 'single' ? 'none' : 'single'))}
+            >
+              {panelMode === 'single' ? '✕ Close Form' : '+ Add Single Record'}
+            </button>
+          </div>
         }
       />
 
+      {notice && <div className="notice" role="status">{notice}</div>}
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
+
+      {/* Directory Tab Selector */}
       <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
         <button
           className={`button ${tab === 'faculty' ? 'button-primary' : 'button-outline'}`}
-          onClick={() => setTab('faculty')}
+          onClick={() => { setTab('faculty'); setPreviewRows([]); setBulkFile(null); }}
         >
           Faculty Directory ({faculty.length})
         </button>
+        <button
+          className={`button ${tab === 'students' ? 'button-primary' : 'button-outline'}`}
+          onClick={() => { setTab('students'); setPreviewRows([]); setBulkFile(null); }}
+        >
+          Student Directory ({students.length})
+        </button>
       </div>
 
-      <div className="record-grid">
-        {faculty.map((f) => (
-          <article className="record-card" key={String(f.id)}>
-            <div className="record-card-top">
-              <span className="record-avatar">{String(f.full_name).slice(0, 1).toUpperCase()}</span>
-              <span className="badge">{String(f.faculty_id)}</span>
+      {/* PANEL 1: BULK IMPORT (PRIMARY PATH) */}
+      {panelMode === 'bulk' && (
+        <section className="upload-panel" style={{ marginBottom: 24 }}>
+          <div>
+            <p className="eyebrow">BULK SPREADSHEET IMPORT</p>
+            <h2>Upload {tab === 'faculty' ? 'Faculty' : 'Student'} Data (.csv or .xlsx)</h2>
+            <p className="muted">
+              {tab === 'faculty'
+                ? 'Expected columns: alias or email, display name, designation, cabin, phone, office hours.'
+                : 'Expected columns: register_number, name, class_code. Batch and current year are calculated from class_code (e.g. 24S01 = 2024 batch); emails default to {register_number}@klu.ac.in.'}
+            </p>
+          </div>
+
+          <label>
+            Choose CSV or Excel Spreadsheet (.csv, .xlsx)
+            <input
+              type="file"
+              accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              onChange={(e) => void onFileChange(e)}
+            />
+          </label>
+          {bulkFile && (
+            <p className="muted" style={{ fontSize: 13, marginTop: 4 }}>
+              Selected file: <strong>{bulkFile.name}</strong> ({(bulkFile.size / 1024).toFixed(1)} KB)
+            </p>
+          )}
+
+          {previewRows.length > 0 && (
+            <div style={{ marginTop: 16 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <b>
+                  Preview: {previewRows.length} total rows ({validCount} valid, {errorRows.length} with errors)
+                </b>
+                <button
+                  className="button button-primary"
+                  onClick={() => void commitBulkImport()}
+                  disabled={importBusy || validCount === 0}
+                >
+                  {importBusy ? 'Importing…' : `Commit ${validCount} Valid Row(s)`}
+                </button>
+              </div>
+
+              {/* Per-row Error Summary Box */}
+              {errorRows.length > 0 && (
+                <div className="alert alert-error" style={{ marginBottom: 16 }}>
+                  <b>Per-Row Validation Issues ({errorRows.length} row(s)):</b>
+                  <ul style={{ margin: '6px 0 0 16px', padding: 0 }}>
+                    {errorRows.map((r) => (
+                      <li key={r.rowNum}>
+                        <strong>Row {r.rowNum}:</strong> {r.errors.join('; ')}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Preview Table */}
+              <div className="table-wrap" style={{ maxHeight: 320, overflowY: 'auto' }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Row</th>
+                      <th>Status</th>
+                      {tab === 'faculty' ? (
+                        <>
+                          <th>Alias / Email</th>
+                          <th>Display Name</th>
+                          <th>Designation</th>
+                          <th>Cabin</th>
+                          <th>Phone</th>
+                          <th>Office Hours</th>
+                        </>
+                      ) : (
+                        <>
+                          <th>Register Number</th>
+                          <th>Name</th>
+                          <th>Auto Email</th>
+                          <th>Class Code</th>
+                          <th>Batch & Calculated Year</th>
+                        </>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {previewRows.map((r) => (
+                      <tr key={r.rowNum} style={{ backgroundColor: r.isValid ? 'transparent' : 'var(--error-bg)' }}>
+                        <td>{r.rowNum}</td>
+                        <td>
+                          {r.isValid ? (
+                            <span className="badge" style={{ background: 'var(--cyan-tint)', color: 'var(--secondary-blue)' }}>✓ Ready</span>
+                          ) : (
+                            <span className="badge" style={{ background: 'var(--error-icon-bg)', color: 'var(--error-text)' }}>✗ Error</span>
+                          )}
+                        </td>
+                        {tab === 'faculty' ? (
+                          <>
+                            <td>{r.data.alias_or_email || '—'}</td>
+                            <td>{r.data.display_name || '—'}</td>
+                            <td>{r.data.designation || '—'}</td>
+                            <td>{r.data.cabin || '—'}</td>
+                            <td>{r.data.phone || '—'}</td>
+                            <td>{r.data.office_hours || '—'}</td>
+                          </>
+                        ) : (
+                          <>
+                            <td><b>{r.data.register_number || '—'}</b></td>
+                            <td>{r.data.name || '—'}</td>
+                            <td><small>{r.data.email || '—'}</small></td>
+                            <td><span className="badge">{r.data.class_code || '—'}</span></td>
+                            <td>{r.data.batch ? `${r.data.batch} Batch · ${r.data.year_label}` : (r.data.year_label || '—')}</td>
+                          </>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
-            <h3>{String(f.full_name)}</h3>
-            <p className="muted" style={{ fontSize: 12 }}>{String(f.designation || 'Faculty')}</p>
-            <dl>
-              <div><dt>Cabin</dt><dd>{String(f.cabin || '—')}</dd></div>
-              <div><dt>Email</dt><dd>{String(f.email || '—')}</dd></div>
-              <div><dt>Phone</dt><dd>{String(f.phone || '—')}</dd></div>
-              <div><dt>Office hours</dt><dd>{String(f.office_hours || '—')}</dd></div>
-            </dl>
-          </article>
-        ))}
-      </div>
+          )}
+        </section>
+      )}
+
+      {/* PANEL 2: SINGLE RECORD ADD (FALLBACK PATH) */}
+      {panelMode === 'single' && (
+        <section className="upload-panel" style={{ marginBottom: 24 }}>
+          <div>
+            <p className="eyebrow">SINGLE RECORD ADDITION</p>
+            <h2>Add Single {tab === 'faculty' ? 'Faculty Member' : 'Student'}</h2>
+            <p className="muted">One-off addition for individual updates and adjustments.</p>
+          </div>
+
+          {tab === 'faculty' ? (
+            <form onSubmit={submitSingleFaculty} className="form-grid">
+              <label>
+                Alias or Email *
+                <input
+                  required
+                  placeholder="e.g. faculty1 or faculty1@kare.ac.in"
+                  value={facAliasOrEmail}
+                  onChange={(e) => setFacAliasOrEmail(e.target.value)}
+                />
+              </label>
+              <label>
+                Display Name *
+                <input
+                  required
+                  placeholder="e.g. Dr. A. Sharma"
+                  value={facName}
+                  onChange={(e) => setFacName(e.target.value)}
+                />
+              </label>
+              <label>
+                Designation
+                <input
+                  placeholder="e.g. Professor & HoD"
+                  value={facDesignation}
+                  onChange={(e) => setFacDesignation(e.target.value)}
+                />
+              </label>
+              <label>
+                Cabin Location
+                <input
+                  placeholder="e.g. Tech Block 304"
+                  value={facCabin}
+                  onChange={(e) => setFacCabin(e.target.value)}
+                />
+              </label>
+              <label>
+                Phone Number
+                <input
+                  placeholder="e.g. +91 9876543210"
+                  value={facPhone}
+                  onChange={(e) => setFacPhone(e.target.value)}
+                />
+              </label>
+              <label>
+                Office Hours
+                <input
+                  placeholder="e.g. Mon/Wed 2-4 PM"
+                  value={facOfficeHours}
+                  onChange={(e) => setFacOfficeHours(e.target.value)}
+                />
+              </label>
+              <div style={{ gridColumn: '1 / -1', marginTop: 10 }}>
+                <button className="button button-primary" disabled={singleBusy}>
+                  {singleBusy ? 'Saving…' : 'Save Faculty Record'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={submitSingleStudent} className="form-grid">
+              <label>
+                Register Number (Roll Number) *
+                <input
+                  required
+                  placeholder="e.g. 99240040112"
+                  value={stuRegNo}
+                  onChange={(e) => setStuRegNo(e.target.value)}
+                />
+              </label>
+              <label>
+                Student Full Name *
+                <input
+                  required
+                  placeholder="e.g. Jane Doe"
+                  value={stuName}
+                  onChange={(e) => setStuName(e.target.value)}
+                />
+              </label>
+              <label>
+                Class Code (e.g. 24S01) *
+                <input
+                  required
+                  placeholder="e.g. 24S01"
+                  value={stuClassCode}
+                  onChange={(e) => setStuClassCode(e.target.value)}
+                />
+              </label>
+              <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', fontSize: 13 }}>
+                <span className="muted" style={{ fontSize: 12 }}>Calculated Batch & Current Year ({getAcademicYearLabel()})</span>
+                <b style={{ marginTop: 4 }}>
+                  {extractBatchFromClassCode(stuClassCode)
+                    ? formatBatchWithYear(stuClassCode)
+                    : 'Enter class code (e.g. 24S01)'}
+                </b>
+              </div>
+              <div style={{ gridColumn: '1 / -1', background: 'var(--bg-secondary)', padding: '10px 14px', borderRadius: 6, fontSize: 13, border: '1px solid var(--border)' }}>
+                <b>Auto-Generated Credentials:</b>
+                <div style={{ marginTop: 4 }}>Email: <code>{stuRegNo ? `${stuRegNo.trim()}@klu.ac.in` : '—'}</code></div>
+                <div>Initial Password: <code>{stuRegNo ? stuRegNo.trim() : '—'}</code></div>
+              </div>
+              <div style={{ gridColumn: '1 / -1', marginTop: 10 }}>
+                <button className="button button-primary" disabled={singleBusy}>
+                  {singleBusy ? 'Saving…' : 'Save Student Record'}
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+      )}
+
+      {/* DIRECTORY DISPLAY */}
+      {tab === 'faculty' ? (
+        <div className="record-grid">
+          {faculty.map((f) => (
+            <article className="record-card" key={String(f.id)}>
+              <div className="record-card-top">
+                <span className="record-avatar">{String(f.full_name || 'F').slice(0, 1).toUpperCase()}</span>
+                <span className="badge">{String(f.faculty_alias || f.faculty_id)}</span>
+              </div>
+              <h3>{String(f.full_name)}</h3>
+              <p className="muted" style={{ fontSize: 12 }}>{String(f.designation || 'Faculty')}</p>
+              <dl>
+                <div><dt>Cabin</dt><dd><b>{String(f.cabin || '—')}</b></dd></div>
+                <div><dt>Email</dt><dd>{String(f.email || '—')}</dd></div>
+                <div><dt>Phone</dt><dd>{String(f.phone || '—')}</dd></div>
+                <div><dt>Office hours</dt><dd>{String(f.office_hours || '—')}</dd></div>
+              </dl>
+              <div style={{ marginTop: 14 }}>
+                <button
+                  className="button button-outline button-small"
+                  onClick={() => openFacultyEdit(f)}
+                >
+                  ✏️ Edit Cabin & Details
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <section className="section-block">
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Register Number</th>
+                  <th>Student Name</th>
+                  <th>Login Email</th>
+                  <th>Class Code</th>
+                  <th>Batch & Current Year ({getAcademicYearLabel()})</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {students.map((s) => (
+                  <tr key={String(s.id)}>
+                    <td><b>{String(s.register_number || s.student_id)}</b></td>
+                    <td>{String(s.name || s.display_name)}</td>
+                    <td><small>{String(s.email)}</small></td>
+                    <td><span className="badge">{String(s.class_code)}</span></td>
+                    <td>
+                      {s.batch
+                        ? `${String(s.batch)} Batch · ${String(s.year_label || formatOrdinalYear(Number(s.year)))}`
+                        : (s.year_label ? String(s.year_label) : '—')}
+                    </td>
+                    <td>
+                      {s.is_graduated ? (
+                        <span className="badge badge-neutral">Graduated</span>
+                      ) : (
+                        <span className="badge" style={{ background: 'var(--cyan-tint)', color: 'var(--secondary-blue)' }}>Active</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* FACULTY EDIT MODAL */}
+      {editingFaculty && (
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'var(--scrim)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: 16 }}>
+          <div style={{ backgroundColor: 'var(--white)', borderRadius: 8, maxWidth: 540, width: '100%', padding: 24, boxShadow: 'var(--shadow-elevated)' }}>
+            <div className="section-title-row" style={{ marginBottom: 16 }}>
+              <div>
+                <p className="eyebrow" style={{ margin: 0 }}>EDIT FACULTY DETAILS</p>
+                <h2 style={{ margin: '4px 0 0 0' }}>{String(editingFaculty.full_name || editingFaculty.faculty_alias)}</h2>
+                <small className="muted">{String(editingFaculty.email || editingFaculty.faculty_alias)}</small>
+              </div>
+              <button className="text-button" onClick={() => setEditingFaculty(null)}>✕ Close</button>
+            </div>
+
+            <form onSubmit={saveFacultyEdit} className="form-grid">
+              <label>
+                Display Name *
+                <input required value={editName} onChange={(e) => setEditName(e.target.value)} />
+              </label>
+              <label>
+                Designation
+                <input value={editDesignation} onChange={(e) => setEditDesignation(e.target.value)} placeholder="e.g. Associate Professor" />
+              </label>
+              <label>
+                Cabin Location
+                <input value={editCabin} onChange={(e) => setEditCabin(e.target.value)} placeholder="e.g. Tech Block 304" />
+              </label>
+              <label>
+                Phone
+                <input value={editPhone} onChange={(e) => setEditPhone(e.target.value)} placeholder="e.g. +91 9876543210" />
+              </label>
+              <label style={{ gridColumn: '1 / -1' }}>
+                Office Hours
+                <input value={editOfficeHours} onChange={(e) => setEditOfficeHours(e.target.value)} placeholder="e.g. Mon/Wed 2-4 PM" />
+              </label>
+
+              <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 10, marginTop: 16 }}>
+                <button type="submit" className="button button-primary" disabled={editBusy}>
+                  {editBusy ? 'Saving…' : 'Save Changes'}
+                </button>
+                <button type="button" className="button button-outline" onClick={() => setEditingFaculty(null)}>
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -1990,8 +3386,26 @@ function TimetableReview({ user }: { user: User }) {
 
   useEffect(() => { void load(); }, [load]);
 
-  const editEntry = (index: number, key: string, value: string) => {
-    setEntries((current) => current.map((e, i) => (i === index ? { ...e, [key]: value } : e)));
+  const editEntry = (index: number, key: string, value: string | number) => {
+    setEntries((current) =>
+      current.map((e, i) => {
+        if (i !== index) return e;
+        if (key === 'period_number') {
+          const periodNum = Number(value);
+          const slot = getPeriodSlot(periodNum);
+          return {
+            ...e,
+            period_number: periodNum,
+            start_time: slot ? slot.start : e.start_time,
+            end_time: slot ? slot.end : e.end_time,
+          };
+        }
+        if (key === 'day_of_week') {
+          return { ...e, day_of_week: Number(value) };
+        }
+        return { ...e, [key]: value };
+      }),
+    );
   };
 
   const publish = async () => {
@@ -2040,27 +3454,94 @@ function TimetableReview({ user }: { user: User }) {
               <table>
                 <thead>
                   <tr>
-                    {Object.keys(entries[0]).map((key) => <th key={key}>{key.replace(/_/g, ' ')}</th>)}
+                    <th>Faculty</th>
+                    <th>Day</th>
+                    <th>Period</th>
+                    <th>Time</th>
+                    <th>Course</th>
+                    <th>Class</th>
+                    <th>Room</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {entries.map((entry, index) => (
-                    <tr key={String(entry.id ?? index)}>
-                      {Object.entries(entry).map(([key, value]) => (
-                        <td key={key}>
-                          {canPublish && typeof value !== 'object' && key !== 'faculty_name' ? (
-                            <input
-                              aria-label={`${key} row ${index + 1}`}
-                              value={String(value ?? '')}
-                              onChange={(e) => editEntry(index, key, e.target.value)}
-                            />
+                  {entries.map((entry, index) => {
+                    const dayNum = Number(entry.day_of_week);
+                    const periodNum = Number(entry.period_number);
+                    const timeText = formatPeriodRange(
+                      periodNum,
+                      entry.start_time as string | undefined,
+                      entry.end_time as string | undefined,
+                    );
+                    return (
+                      <tr key={String(entry.id ?? index)}>
+                        <td>{displayValue(entry.faculty_name || entry.faculty_id)}</td>
+                        <td>
+                          {canPublish ? (
+                            <select
+                              aria-label={`day row ${index + 1}`}
+                              value={Number.isNaN(dayNum) ? '' : dayNum}
+                              onChange={(e) => editEntry(index, 'day_of_week', e.target.value)}
+                            >
+                              {SCHEDULE_DAYS.map((d) => (
+                                <option key={d.day_of_week} value={d.day_of_week}>{d.name}</option>
+                              ))}
+                            </select>
                           ) : (
-                            displayValue(value)
+                            getDayName(dayNum) || displayValue(entry.day_of_week)
                           )}
                         </td>
-                      ))}
-                    </tr>
-                  ))}
+                        <td>
+                          {canPublish ? (
+                            <select
+                              aria-label={`period row ${index + 1}`}
+                              value={Number.isNaN(periodNum) ? '' : periodNum}
+                              onChange={(e) => editEntry(index, 'period_number', e.target.value)}
+                            >
+                              {PERIOD_SLOTS.map((slot) => (
+                                <option key={slot.period} value={slot.period}>Period {slot.period}</option>
+                              ))}
+                            </select>
+                          ) : (
+                            periodNum ? `Period ${periodNum}` : '—'
+                          )}
+                        </td>
+                        <td>{timeText}</td>
+                        <td>
+                          {canPublish ? (
+                            <input
+                              aria-label={`course_label row ${index + 1}`}
+                              value={String(entry.course_label ?? '')}
+                              onChange={(e) => editEntry(index, 'course_label', e.target.value)}
+                            />
+                          ) : (
+                            displayValue(entry.course_label)
+                          )}
+                        </td>
+                        <td>
+                          {canPublish ? (
+                            <input
+                              aria-label={`class_name row ${index + 1}`}
+                              value={String(entry.class_name ?? '')}
+                              onChange={(e) => editEntry(index, 'class_name', e.target.value)}
+                            />
+                          ) : (
+                            displayValue(entry.class_name)
+                          )}
+                        </td>
+                        <td>
+                          {canPublish ? (
+                            <input
+                              aria-label={`room_number row ${index + 1}`}
+                              value={String(entry.room_number ?? '')}
+                              onChange={(e) => editEntry(index, 'room_number', e.target.value)}
+                            />
+                          ) : (
+                            displayValue(entry.room_number)
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2080,9 +3561,21 @@ function TimetableReview({ user }: { user: User }) {
 }
 
 // --------------------------------------------------------------------
-// SECTION F: SEARCH PAGE (Available to all roles)
+// SECTION F: SEARCH PAGE (Available to Students and Faculty)
 // --------------------------------------------------------------------
 function SearchPage({ user }: { user: User }) {
+  if (user.role === 'admin' || user.role === 'hod') {
+    return (
+      <div className="upload-panel" style={{ margin: '24px 0' }}>
+        <h2>Access Restricted</h2>
+        <p className="muted">Search and campus discovery are only available for students and faculty members.</p>
+        <Link to="/app" className="button button-primary" style={{ marginTop: 12, display: 'inline-block' }}>
+          Back to Overview
+        </Link>
+      </div>
+    );
+  }
+
   const [searchParams, setSearchParams] = useSearchParams();
   const initialQuery = searchParams.get('q') ?? '';
   const [query, setQuery] = useState(initialQuery);
@@ -2093,6 +3586,11 @@ function SearchPage({ user }: { user: User }) {
   const [sources, setSources] = useState<RecordItem[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState('');
+
+  // Selected faculty for detailed profile + availability view
+  const [selectedFaculty, setSelectedFaculty] = useState<RecordItem | null>(null);
+  const [loadingFaculty, setLoadingFaculty] = useState(false);
+  const [facultyError, setFacultyError] = useState('');
 
   useEffect(() => {
     if (!initialQuery) return;
@@ -2108,6 +3606,19 @@ function SearchPage({ user }: { user: User }) {
     e.preventDefault();
     if (!query.trim()) return;
     setSearchParams({ q: query.trim() });
+  };
+
+  const openFacultyProfile = async (facultyId: string) => {
+    setLoadingFaculty(true);
+    setFacultyError('');
+    try {
+      const res = await api.get<RecordItem>(`/faculty/${facultyId}/public-profile`);
+      setSelectedFaculty(res);
+    } catch (err) {
+      setFacultyError(err instanceof Error ? err.message : 'Unable to load faculty details.');
+    } finally {
+      setLoadingFaculty(false);
+    }
   };
 
   const ask = async (e: FormEvent) => {
@@ -2133,23 +3644,25 @@ function SearchPage({ user }: { user: User }) {
       <PageHeading
         eyebrow="CSE KNOWLEDGE"
         title="Search & Campus Assistant"
-        description="Search verified departmental records or ask a grounded question."
+        description="Search verified faculty by name or role (e.g. non-cgpa coordinator), procedures, and official documents."
       />
+
+      {facultyError && <div className="alert alert-error" role="alert">{facultyError}</div>}
+      {loadingFaculty && <LoadingState label="Loading faculty profile and availability…" />}
 
       <div className="discovery-grid">
         <section className="discovery-panel">
           <p className="eyebrow">DEPARTMENT SEARCH</p>
           <h2>Find the right information</h2>
           <p className="muted">
-            {user.role === 'student' && 'Search faculty by name, subject, or cabin; in-charges; procedures; and official documents.'}
-            {user.role === 'faculty' && 'Search other faculty, students (by roll number, name), documents, and procedures.'}
-            {(user.role === 'hod' || user.role === 'admin') && 'Search all faculty, students, in-charges, procedures, documents, and schedules.'}
+            {user.role === 'student' && 'Search faculty by name or in-charge role (e.g. "non-cgpa coordinator"), view free periods, procedures, and forms.'}
+            {user.role === 'faculty' && 'Search faculty members by name or role, student roll numbers, and department procedures.'}
           </p>
 
           <form className="search-form" onSubmit={search}>
             <input
               aria-label="Search departmental information"
-              placeholder="Search faculty, subject, in-charge, procedure..."
+              placeholder="Search faculty name, role (e.g. non-cgpa coordinator), procedure..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -2159,7 +3672,7 @@ function SearchPage({ user }: { user: User }) {
           {results.loading && <LoadingState label="Searching CSE information…" />}
           {results.error && <InlineError message={results.error} />}
           {submitted && !results.loading && !results.error && results.data.length === 0 && (
-            <EmptyState title="No verified matches found" message={`No results found for “${submitted}”. Try a different search.`} />
+            <EmptyState title="No verified matches found" message={`No results found for “${submitted}”. Try searching by faculty name, subject, or role.`} />
           )}
 
           {results.data.length > 0 && (
@@ -2168,10 +3681,19 @@ function SearchPage({ user }: { user: User }) {
               {results.data.map((r, i) => (
                 <article key={String(r.id ?? i)}>
                   <span className="quick-icon">⌕</span>
-                  <div>
+                  <div style={{ flex: 1 }}>
                     <p className="eyebrow">{String(r.type ?? 'Record')}</p>
                     <h3>{recordTitle(r)}</h3>
                     <p>{String(r.detail ?? '')}</p>
+                    {r.type === 'faculty' && (
+                      <button
+                        className="text-button"
+                        style={{ marginTop: 8, display: 'inline-block' }}
+                        onClick={() => void openFacultyProfile(String(r.faculty_id || r.id))}
+                      >
+                        View Profile & Availability →
+                      </button>
+                    )}
                     {r.storage_path ? (
                       <button className="text-button" onClick={() => void api.downloadDocument(String(r.storage_path), String(r.title || 'document.pdf'))}>
                         Download document ↓
@@ -2200,7 +3722,7 @@ function SearchPage({ user }: { user: User }) {
               rows={4}
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
-              placeholder="Who is the 3rd year coordinator? Where can I submit a leave letter?"
+              placeholder="Who is the 2024 batch coordinator? Where can I submit a leave letter?"
               required
             />
             <button className="button button-primary button-full" disabled={chatBusy || !question.trim()}>
@@ -2223,6 +3745,94 @@ function SearchPage({ user }: { user: User }) {
           )}
         </section>
       </div>
+
+      {/* FACULTY PROFILE & AVAILABILITY MODAL */}
+      {selectedFaculty && (
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'var(--scrim)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: 16 }}>
+          <div style={{ backgroundColor: 'var(--white)', borderRadius: 8, maxWidth: 640, width: '100%', maxHeight: '90vh', overflowY: 'auto', padding: 24, boxShadow: 'var(--shadow-elevated)' }}>
+            {(() => {
+              const facName = String(selectedFaculty.name || selectedFaculty.full_name || 'Faculty');
+              const facDesignation = String(selectedFaculty.designation || 'Faculty');
+              const isHod = Boolean(selectedFaculty.is_hod);
+              const facSubject = String(selectedFaculty.subject || 'Head of Department');
+              const facCabin = String(selectedFaculty.cabin || 'Not recorded');
+              const facEmail = String(selectedFaculty.email || '—');
+              const facPhone = String(selectedFaculty.phone || '—');
+              const resps = Array.isArray(selectedFaculty.responsibilities) ? (selectedFaculty.responsibilities as RecordItem[]) : [];
+              const freePeriods = Array.isArray(selectedFaculty.free_periods) ? (selectedFaculty.free_periods as RecordItem[]) : [];
+
+              return (
+                <>
+                  <div className="section-title-row" style={{ marginBottom: 16 }}>
+                    <div>
+                      <p className="eyebrow" style={{ margin: 0 }}>FACULTY PROFILE</p>
+                      <h2 style={{ margin: '4px 0 0 0' }}>{facName}</h2>
+                      <small className="muted">{facDesignation}</small>
+                    </div>
+                    <button className="text-button" onClick={() => setSelectedFaculty(null)}>✕ Close</button>
+                  </div>
+
+                  {isHod ? (
+                    <div style={{ padding: '16px 20px', background: 'var(--bg-secondary)', borderRadius: 8, border: '1px solid var(--border)' }}>
+                      <span className="badge badge-accent" style={{ marginBottom: 8, display: 'inline-block' }}>Department Leadership</span>
+                      <p style={{ margin: '4px 0 8px' }}><b>Subject / Responsibility:</b> {facSubject}</p>
+                      <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+                        For official inquiries, appointments, or administrative requests with the Head of Department, please submit a request through the departmental office.
+                      </p>
+                    </div>
+                  ) : (
+                    <div>
+                      <dl style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, marginBottom: 16 }}>
+                        <div><dt>Cabin / Office</dt><dd><b>{facCabin}</b></dd></div>
+                        <div><dt>Email</dt><dd>{facEmail}</dd></div>
+                        <div><dt>Phone</dt><dd>{facPhone}</dd></div>
+                      </dl>
+
+                      {resps.length > 0 && (
+                        <div style={{ marginBottom: 16 }}>
+                          <h4 style={{ margin: '0 0 8px', fontSize: 13 }}>Assigned Department Responsibilities</h4>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {resps.map((resp: RecordItem) => (
+                              <span key={String(resp.id)} className="badge badge-neutral" title={String(resp.description || '')}>
+                                {String(resp.role_name || resp.name)}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <h4 style={{ margin: '18px 0 8px', fontSize: 14, borderTop: '1px solid var(--border)', paddingTop: 14 }}>
+                        Current Free Periods & Reported Availability
+                      </h4>
+                      {freePeriods.length === 0 ? (
+                        <p className="muted" style={{ fontSize: 12 }}>No free timetable periods recorded for this week.</p>
+                      ) : (
+                        <div style={{ display: 'grid', gap: 8, maxHeight: 280, overflowY: 'auto' }}>
+                          {freePeriods.map((slot: RecordItem, idx: number) => {
+                            const isOpen = slot.status === 'Open';
+                            const isBusy = slot.status === 'Busy';
+                            return (
+                              <div key={idx} style={{ padding: '8px 12px', background: 'var(--bg-main)', borderRadius: 6, border: '1px solid var(--border)', fontSize: 12 }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                  <b>{String(slot.day)} · Period {String(slot.period)} ({String(slot.time)})</b>
+                                  <span className={isOpen ? 'badge-open' : isBusy ? 'badge-busy' : 'badge-neutral'}>
+                                    {String(slot.status)}
+                                  </span>
+                                </div>
+                                {slot.note ? <p style={{ margin: '4px 0 0', color: 'var(--text-secondary)' }}>Note: “{String(slot.note)}”</p> : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -2232,27 +3842,40 @@ function SearchPage({ user }: { user: User }) {
 // --------------------------------------------------------------------
 function AdminPage() {
   const [users, setUsers] = useState<RecordItem[]>([]);
+  const [facultyRecords, setFacultyRecords] = useState<RecordItem[]>([]);
+  const [studentRecords, setStudentRecords] = useState<RecordItem[]>([]);
+  const [adminSearch, setAdminSearch] = useState('');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<User['role']>('student');
   const [facultyId, setFacultyId] = useState('');
+  const [cabin, setCabin] = useState('');
   const [studentId, setStudentId] = useState('');
   const [section, setSection] = useState('');
-  const [year, setYear] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
 
   const load = useCallback(async () => {
-    try {
-      const data = await api.get<RecordItem[]>('/users');
-      setUsers(recordsFrom(data));
-    } catch {
-      // silent
-    }
+    const [usersRes, facRes, stuRes] = await Promise.allSettled([
+      api.get<RecordItem[]>('/users'),
+      api.get<RecordItem[]>('/faculty'),
+      api.get<RecordItem[]>('/students'),
+    ]);
+    if (usersRes.status === 'fulfilled') setUsers(recordsFrom(usersRes.value));
+    if (facRes.status === 'fulfilled') setFacultyRecords(recordsFrom(facRes.value));
+    if (stuRes.status === 'fulfilled') setStudentRecords(recordsFrom(stuRes.value));
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  const targetEmail = role === 'student' && studentId.trim()
+    ? `${studentId.trim()}@klu.ac.in`
+    : email.trim().toLowerCase();
+
+  const targetPassword = role === 'student' && !password.trim()
+    ? studentId.trim()
+    : password;
 
   const createUser = async (e: FormEvent) => {
     e.preventDefault();
@@ -2260,12 +3883,13 @@ function AdminPage() {
     setNotice('');
     try {
       const { data: authUser, error: authErr } = await supabase.auth.signUp({
-        email: email.trim().toLowerCase(),
-        password,
+        email: targetEmail,
+        password: targetPassword,
         options: {
           data: {
             role,
             display_name: name.trim(),
+            register_number: role === 'student' ? studentId.trim() : undefined,
           },
         },
       });
@@ -2277,21 +3901,29 @@ function AdminPage() {
         if (role === 'faculty' && facultyId.trim()) {
           await supabase
             .from('faculty_profiles')
-            .update({ user_id: newUserId })
+            .update({
+              user_id: newUserId,
+              cabin: cabin.trim() || null,
+            })
             .ilike('faculty_id', facultyId.trim());
         }
         if (role === 'student') {
+          const normalizedClassCode = section.trim().toUpperCase();
+          const batch = extractBatchFromClassCode(normalizedClassCode);
+          const calculatedYear = batch ? calculateYearFromBatch(batch) : null;
           await supabase.from('student_profiles').insert({
             user_id: newUserId,
             student_id: studentId.trim() || null,
-            section: section.trim() || null,
-            year: year ? Number(year) : null,
+            register_number: studentId.trim() || null,
+            class_code: normalizedClassCode || null,
+            section: normalizedClassCode || null,
+            year: calculatedYear,
           });
         }
       }
 
       setNotice('User account created.');
-      setName(''); setEmail(''); setPassword(''); setFacultyId(''); setStudentId(''); setSection(''); setYear('');
+      setName(''); setEmail(''); setPassword(''); setFacultyId(''); setCabin(''); setStudentId(''); setSection('');
       await load();
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Unable to create account.');
@@ -2316,6 +3948,82 @@ function AdminPage() {
     }
   };
 
+  const qLower = adminSearch.trim().toLowerCase();
+  const matchesQuery = (fields: unknown[]) => {
+    if (!qLower) return true;
+    return fields.some((f) => f !== null && f !== undefined && String(f).toLowerCase().includes(qLower));
+  };
+
+  const facultyByUserId = new Map<string, RecordItem>();
+  const facultyByEmail = new Map<string, RecordItem>();
+  facultyRecords.forEach((f) => {
+    if (f.user_id) facultyByUserId.set(String(f.user_id), f);
+    if (f.email) facultyByEmail.set(String(f.email).toLowerCase(), f);
+  });
+
+  const studentByUserId = new Map<string, RecordItem>();
+  const studentByEmail = new Map<string, RecordItem>();
+  studentRecords.forEach((s) => {
+    if (s.user_id) studentByUserId.set(String(s.user_id), s);
+    if (s.email) studentByEmail.set(String(s.email).toLowerCase(), s);
+  });
+
+  const enrichedUsers = users.map((u) => {
+    const uid = u.id ? String(u.id) : '';
+    const uEmail = u.email ? String(u.email).toLowerCase() : '';
+    const linkedFac = (uid && facultyByUserId.get(uid)) || (uEmail && facultyByEmail.get(uEmail)) || null;
+    const linkedStu = (uid && studentByUserId.get(uid)) || (uEmail && studentByEmail.get(uEmail)) || null;
+    return { user: u, linkedFac, linkedStu };
+  });
+
+  const filteredUsers = enrichedUsers.filter(({ user: u, linkedFac, linkedStu }) => {
+    const uRole = String(u.role || '') as User['role'];
+    const roleDisplay = roleLabels[uRole] || '';
+    return matchesQuery([
+      u.display_name,
+      u.email,
+      u.role,
+      roleDisplay,
+      linkedFac?.faculty_id,
+      linkedFac?.faculty_alias,
+      linkedFac?.designation,
+      linkedFac?.cabin,
+      linkedStu?.register_number,
+      linkedStu?.student_id,
+      linkedStu?.class_code,
+    ]);
+  });
+
+  const filteredFaculty = qLower
+    ? facultyRecords.filter((f) => {
+        const isHod = f.faculty_alias === 'faculty2' || String(f.designation || '').toLowerCase().includes('head of department');
+        return matchesQuery([
+          f.full_name,
+          f.email,
+          f.faculty_id,
+          f.faculty_alias,
+          f.designation,
+          f.cabin,
+          isHod ? 'hod' : 'faculty',
+        ]);
+      })
+    : [];
+
+  const filteredStudents = qLower
+    ? studentRecords.filter((s) =>
+        matchesQuery([
+          s.name,
+          s.display_name,
+          s.register_number,
+          s.student_id,
+          s.email,
+          s.class_code,
+          s.section,
+          'student',
+        ]),
+      )
+    : [];
+
   return (
     <>
       <PageHeading
@@ -2333,8 +4041,7 @@ function AdminPage() {
         </div>
         <div className="form-grid">
           <label>Full name<input required maxLength={160} value={name} onChange={(e) => setName(e.target.value)} /></label>
-          <label>Email<input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
-          <label>Temporary password (12+ characters)<input required minLength={12} type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+
           <label>
             Role
             <select value={role} onChange={(e) => setRole(e.target.value as User['role'])}>
@@ -2344,12 +4051,41 @@ function AdminPage() {
               <option value="admin">Administrator</option>
             </select>
           </label>
-          {role === 'faculty' && <label>Existing Faculty ID<input required value={facultyId} onChange={(e) => setFacultyId(e.target.value)} /></label>}
-          {role === 'student' && (
+
+          {role === 'student' ? (
             <>
-              <label>Student ID (Roll Number)<input value={studentId} onChange={(e) => setStudentId(e.target.value)} /></label>
-              <label>Academic Year (1-4)<input type="number" min={1} max={4} value={year} onChange={(e) => setYear(e.target.value)} /></label>
-              <label>Section<input value={section} onChange={(e) => setSection(e.target.value)} placeholder="e.g. A" /></label>
+              <label>
+                Student Register Number (Roll Number) *
+                <input required value={studentId} onChange={(e) => setStudentId(e.target.value)} placeholder="e.g. 99240040112" />
+              </label>
+              <label>
+                Assigned Class Code (e.g. 24S01) *
+                <input required value={section} onChange={(e) => setSection(e.target.value)} placeholder="e.g. 24S01" />
+              </label>
+              <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', fontSize: 13 }}>
+                <span className="muted" style={{ fontSize: 12 }}>Calculated Batch & Current Year ({getAcademicYearLabel()})</span>
+                <b style={{ marginTop: 4 }}>
+                  {extractBatchFromClassCode(section)
+                    ? formatBatchWithYear(section)
+                    : 'Enter class code (e.g. 24S01)'}
+                </b>
+              </div>
+              <div style={{ gridColumn: '1 / -1', background: 'var(--bg-secondary)', padding: '10px 14px', borderRadius: 6, fontSize: 13, border: '1px solid var(--border)' }}>
+                <b>Auto-Generated Student Login Details:</b>
+                <div style={{ marginTop: 4 }}>Login Email: <code>{studentId.trim() ? `${studentId.trim()}@klu.ac.in` : '—'}</code></div>
+                <div>Initial Password: <code>{studentId.trim() ? studentId.trim() : '—'}</code></div>
+              </div>
+            </>
+          ) : (
+            <>
+              <label>Email<input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+              <label>Temporary password (12+ characters)<input required minLength={12} type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+              {role === 'faculty' && (
+                <>
+                  <label>Existing Faculty ID<input required value={facultyId} onChange={(e) => setFacultyId(e.target.value)} placeholder="e.g. FAC_1 or faculty1" /></label>
+                  <label>Cabin Location<input value={cabin} onChange={(e) => setCabin(e.target.value)} placeholder="e.g. Tech Block 304" /></label>
+                </>
+              )}
             </>
           )}
         </div>
@@ -2358,24 +4094,122 @@ function AdminPage() {
 
       <section className="section-block">
         <div className="section-title-row">
-          <div><p className="eyebrow">USER ACCOUNTS</p><h2>Registered accounts ({users.length})</h2></div>
+          <div>
+            <p className="eyebrow">USER ACCOUNTS & DIRECTORY</p>
+            <h2>
+              Registered accounts ({qLower ? `${filteredUsers.length} of ${users.length}` : users.length})
+            </h2>
+          </div>
           <button className="text-button" onClick={() => void load()}>Refresh ↻</button>
         </div>
 
-        <div className="document-list">
-          {users.map((u) => (
-            <article className="document-row" key={String(u.id)}>
-              <span className="document-icon">◉</span>
-              <div className="document-copy">
-                <h3>{recordTitle(u)} <span className="badge">{String(u.role)}</span></h3>
-                <p>{String(u.email)} · {u.is_active ? 'Active' : 'Inactive'}</p>
-              </div>
-              <button className="button button-outline" onClick={() => void toggleUser(u)}>
-                {u.is_active ? 'Deactivate' : 'Activate'}
-              </button>
-            </article>
-          ))}
+        <div className="dashboard-search" style={{ marginBottom: 16 }}>
+          <input
+            type="search"
+            aria-label="Search accounts, faculty, and students"
+            placeholder="Search faculty, students, or accounts by name, email, register number, or role..."
+            value={adminSearch}
+            onChange={(e) => setAdminSearch(e.target.value)}
+          />
+          {adminSearch && (
+            <button type="button" className="text-button" onClick={() => setAdminSearch('')}>
+              Clear ✕
+            </button>
+          )}
         </div>
+
+        {filteredUsers.length === 0 ? (
+          <EmptyState
+            icon="⌕"
+            title={qLower ? 'No matching user accounts' : 'No registered accounts'}
+            message={qLower ? `No accounts matched “${adminSearch.trim()}”.` : 'Provisioned accounts will appear here.'}
+          />
+        ) : (
+          <div className="document-list">
+            {filteredUsers.map(({ user: u, linkedFac, linkedStu }) => {
+              const extraParts: string[] = [];
+              if (linkedStu?.register_number) extraParts.push(`Reg: ${String(linkedStu.register_number)}`);
+              if (linkedStu?.class_code && linkedStu.class_code !== '—') extraParts.push(`Class ${String(linkedStu.class_code)}`);
+              if (linkedFac?.faculty_id) extraParts.push(String(linkedFac.faculty_id));
+              if (linkedFac?.cabin) extraParts.push(`Cabin ${String(linkedFac.cabin)}`);
+              return (
+                <article className="document-row" key={String(u.id)}>
+                  <span className="document-icon">◉</span>
+                  <div className="document-copy">
+                    <h3>{recordTitle(u)} <span className="badge">{String(u.role)}</span></h3>
+                    <p>
+                      {String(u.email)}
+                      {extraParts.length > 0 ? ` · ${extraParts.join(' · ')}` : ''}
+                      {' · '}
+                      {u.is_active ? 'Active' : 'Inactive'}
+                    </p>
+                  </div>
+                  <button className="button button-outline" onClick={() => void toggleUser(u)}>
+                    {u.is_active ? 'Deactivate' : 'Activate'}
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        {qLower && (
+          <>
+            <div className="section-title-row" style={{ marginTop: 28 }}>
+              <div>
+                <p className="eyebrow">FACULTY DIRECTORY MATCHES</p>
+                <h3>Faculty ({filteredFaculty.length})</h3>
+              </div>
+            </div>
+            {filteredFaculty.length === 0 ? (
+              <p className="muted" style={{ fontSize: 13 }}>No faculty profiles matched “{adminSearch.trim()}”.</p>
+            ) : (
+              <div className="document-list">
+                {filteredFaculty.map((f) => (
+                  <article className="document-row" key={String(f.id)}>
+                    <span className="document-icon">◉</span>
+                    <div className="document-copy">
+                      <h3>
+                        {String(f.full_name || 'Faculty')}{' '}
+                        <span className="badge">{String(f.faculty_alias || f.faculty_id || 'faculty')}</span>
+                      </h3>
+                      <p>
+                        {String(f.designation || 'Faculty')} · {String(f.email || 'No email')} · Cabin {String(f.cabin || '—')}
+                      </p>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+
+            <div className="section-title-row" style={{ marginTop: 28 }}>
+              <div>
+                <p className="eyebrow">STUDENT DIRECTORY MATCHES</p>
+                <h3>Students ({filteredStudents.length})</h3>
+              </div>
+            </div>
+            {filteredStudents.length === 0 ? (
+              <p className="muted" style={{ fontSize: 13 }}>No student records matched “{adminSearch.trim()}”.</p>
+            ) : (
+              <div className="document-list">
+                {filteredStudents.map((s) => (
+                  <article className="document-row" key={String(s.id)}>
+                    <span className="document-icon">🎓</span>
+                    <div className="document-copy">
+                      <h3>
+                        {String(s.name || s.display_name || 'Student')}{' '}
+                        <span className="badge">{String(s.register_number || s.student_id || '—')}</span>
+                      </h3>
+                      <p>
+                        {String(s.email || '—')} · Class {String(s.class_code || '—')} · {s.batch ? `${String(s.batch)} Batch · ` : ''}{s.year_label ? String(s.year_label) : formatOrdinalYear(Number(s.year))}
+                      </p>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </>
+        )}
       </section>
     </>
   );

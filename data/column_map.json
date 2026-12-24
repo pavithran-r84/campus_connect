@@ -9,11 +9,13 @@
     "office_hours": ["office_hours", "visiting_hours", "available_hours"]
   },
   "students": {
-    "student_id": ["student_id", "roll_number", "roll_no", "reg_no", "register_number"],
-    "full_name": ["full_name", "name", "student_name"],
+    "register_number": ["register_number", "reg_no", "reg_number", "student_id", "roll_number", "roll_no"],
+    "student_id": ["student_id", "register_number", "roll_number", "roll_no", "reg_no"],
+    "full_name": ["full_name", "name", "student_name", "display_name"],
     "email": ["email", "student_email", "mail"],
     "year": ["year", "academic_year", "current_year"],
-    "section": ["section", "sec", "class_section"]
+    "class_code": ["class_code", "class", "section", "sec", "class_section"],
+    "section": ["section", "sec", "class_code", "class_section"]
   },
   "responsibilities": {
     "name": ["name", "title", "responsibility_name", "role_name"],

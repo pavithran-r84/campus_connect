@@ -4,7 +4,7 @@
   gap: 8px 18px;
   margin: 23px 0 0;
   padding-left: 18px;
-  color: #4d6255;
+  color: var(--text-secondary);
   font-size: 11px;
 }
 
@@ -13,8 +13,8 @@
   gap: 9px;
   margin: 0 0 20px;
   padding: 10px;
-  background: #fff;
-  border: 1px solid #e5eae5;
+  background: var(--white);
+  border: 1px solid var(--border);
   border-radius: 8px;
   box-shadow: var(--shadow);
 }
@@ -24,15 +24,16 @@
   min-width: 0;
   border: 0;
   outline: 0;
+  box-shadow: none;
 }
 
 .form-grid select {
   width: 100%;
-  border: 1px solid #dfe6df;
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 10px 11px;
-  background: #fff;
-  color: var(--ink);
+  background: var(--white);
+  color: var(--text-primary);
 }
 
 .assistant-sources {
@@ -40,13 +41,17 @@
   gap: 6px;
   margin-top: 12px;
   padding-top: 10px;
-  border-top: 1px solid #e9eee9;
+  border-top: 1px solid var(--border);
   font-size: 11px;
 }
 
 .assistant-sources a {
-  color: #285d41;
+  color: var(--primary-blue);
   text-decoration: underline;
+}
+
+.assistant-sources a:hover {
+  color: var(--secondary-blue);
 }
 
 .faculty-profile-grid {
@@ -97,8 +102,8 @@
 }
 
 .notification-bell-btn {
-  background: #fff;
-  border: 1px solid #dbe3dc;
+  background: var(--white);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 6px 10px;
   display: inline-flex;
@@ -106,17 +111,18 @@
   gap: 6px;
   font-weight: 600;
   font-size: 13px;
-  color: var(--green-dark);
+  color: var(--dark-navy);
   cursor: pointer;
 }
 
 .notification-bell-btn:hover {
-  background: var(--green-soft);
+  background: var(--bg-secondary);
+  border-color: var(--blue-border);
 }
 
 .notification-badge {
-  background: #b53829;
-  color: #fff;
+  background: var(--error-text);
+  color: var(--white);
   font-size: 10px;
   font-weight: 700;
   border-radius: 10px;
@@ -132,17 +138,17 @@
   width: 330px;
   max-height: 380px;
   overflow-y: auto;
-  background: #fff;
-  border: 1px solid #dbe3dc;
+  background: var(--white);
+  border: 1px solid var(--border);
   border-radius: 10px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--shadow-elevated);
   z-index: 50;
   padding: 12px;
 }
 
 .notification-item {
   padding: 9px 0;
-  border-bottom: 1px solid #edf2ed;
+  border-bottom: 1px solid var(--border);
   font-size: 12px;
 }
 
@@ -151,17 +157,17 @@
 }
 
 .notification-item.unread {
-  background: #f7faf7;
+  background: var(--bg-secondary);
   font-weight: 500;
 }
 
 .notification-item b {
-  color: var(--green-dark);
+  color: var(--dark-navy);
 }
 
 .notification-item small {
   display: block;
-  color: var(--muted);
+  color: var(--text-secondary);
   font-size: 10px;
   margin-top: 2px;
 }
@@ -170,8 +176,8 @@
 .timetable-grid-wrap {
   overflow-x: auto;
   margin-top: 14px;
-  background: #fff;
-  border: 1px solid #e2e8e3;
+  background: var(--white);
+  border: 1px solid var(--border);
   border-radius: 10px;
 }
 
@@ -183,24 +189,24 @@
 }
 
 .timetable-grid-table th {
-  background: #f3f6f3;
+  background: var(--bg-secondary);
   padding: 10px 12px;
-  border-bottom: 2px solid #dde5df;
+  border-bottom: 2px solid var(--border);
   font-weight: 600;
-  color: var(--green-dark);
+  color: var(--dark-navy);
   white-space: nowrap;
 }
 
 .timetable-grid-table td {
   padding: 10px 12px;
-  border-bottom: 1px solid #edf2ee;
-  border-right: 1px solid #f2f5f2;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--bg-secondary);
   vertical-align: top;
 }
 
 .timetable-grid-table td:first-child {
   font-weight: 600;
-  background: #f9fbf9;
+  background: var(--bg-main);
 }
 
 .slot-card {
@@ -210,26 +216,32 @@
 }
 
 .slot-taught {
-  background: #eef5f0;
-  border: 1px solid #cfded2;
-  color: #1a4232;
+  background: var(--bg-secondary);
+  border: 1px solid var(--blue-border);
+  color: var(--dark-navy);
 }
 
 .slot-taught b {
   display: block;
-  color: #103425;
+  color: var(--primary-blue);
 }
 
 .slot-free {
-  background: #fbfbf9;
-  border: 1px dashed #dbe2dc;
-  color: #697870;
+  background: var(--bg-main);
+  border: 1px dashed var(--border);
+  color: var(--text-secondary);
+}
+
+.badge-accent {
+  background: var(--cyan-tint);
+  color: var(--secondary-blue);
+  border: 1px solid var(--cyan-border);
 }
 
 .badge-open {
-  background: #e6f4ea;
-  color: #137333;
-  border: 1px solid #b7e1cd;
+  background: var(--cyan-tint);
+  color: var(--secondary-blue);
+  border: 1px solid var(--cyan-border);
   padding: 2px 7px;
   border-radius: 4px;
   font-weight: 600;
@@ -237,9 +249,9 @@
 }
 
 .badge-busy {
-  background: #fce8e6;
-  color: #c5221f;
-  border: 1px solid #f5c2c7;
+  background: var(--error-bg);
+  color: var(--error-text);
+  border: 1px solid var(--error-border);
   padding: 2px 7px;
   border-radius: 4px;
   font-weight: 600;
@@ -247,8 +259,9 @@
 }
 
 .badge-neutral {
-  background: #f1f3f4;
-  color: #5f6368;
+  background: var(--bg-main);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
   padding: 2px 7px;
   border-radius: 4px;
   font-size: 11px;
@@ -273,10 +286,10 @@
 }
 
 .tag-pill {
-  background: #f0f4f1;
-  color: #2b4d3d;
+  background: var(--bg-secondary);
+  color: var(--secondary-blue);
   font-size: 11px;
   padding: 3px 8px;
   border-radius: 12px;
-  border: 1px solid #d4e0d7;
+  border: 1px solid var(--blue-border);
 }

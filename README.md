@@ -60,11 +60,28 @@ Run the following SQL migrations in `supabase/` sequentially (each is completely
 5. **`supabase/05_auth_trigger.sql`**  
    Installs the `handle_new_user()` trigger on `auth.users` to automatically provision a `public.profiles` row defaulting to role `student` and `is_active = true`. Roles are never self-selected.
 
+6. **`supabase/08_role_update.sql`**  
+   Adds `procedures` table, enhances `availability_updates` (day/period/date/note), and adds year coordinators.
+
+7. **`supabase/09_timetable_update.sql`**  
+   Adds `class_code`, `faculty_alias`, and the HOD privacy view (`public.student_timetable_view`).
+
+8. **`supabase/10_admin_updates.sql`**  
+   Adds `register_number` to `public.student_profiles`, creates indexes, and enables bulk pre-staging of student records.
+
+9. **`supabase/11_hod_faculty_updates.sql`**  
+   Adds custom academic in-charge roles (`is_custom_role`, `role_name`) to `public.responsibilities`, creates `public.responsibility_history` audit table with strict RLS (HOD/Admin only), and expands availability status check to include `'In cabin'`.
+
 ---
 
-### Step 2: User Provisioning (Supabase Dashboard)
+### Step 2: User Provisioning (Supabase Dashboard & App)
 
-Users must be created through the Supabase Dashboard (or Supabase Admin API).
+Users can be provisioned through the Supabase Dashboard, batch CSV/Excel import in the Admin UI (`/app/admin-directory`), or the Admin API.
+
+#### Student Authentication by Register Number
+- **Login Identifier:** Students can sign in using their Register Number directly or their full institutional email `{register_number}@klu.ac.in` (e.g., `99240040112@klu.ac.in`).
+- **Initial Password:** The initial password equals the student's register number (e.g. `99240040112`).
+- **Demo Note & Known Limitation:** For demonstration purposes, password change is not forced on first login; students retain their register number as the initial password. Existing demo account `student1@kare.ac.in` remains active as-is. In a production rollout, a forced password-reset flow on first login would be enforced.
 
 1. In the Supabase Dashboard, go to **Authentication** $\rightarrow$ **Users**.
 2. Click **Add user** $\rightarrow$ **Create user**.
@@ -186,6 +203,10 @@ This query outputs:
     ├── 05_auth_trigger.sql         # New user auto-provisioning trigger
     ├── 06_make_admin.sql           # Template query to promote user to administrator
     ├── 07_verify.sql               # Verification queries for deployment inspection
+    ├── 08_role_update.sql          # Procedures table, coordinator scope, availability
+    ├── 09_timetable_update.sql     # Class code, faculty alias, student timetable view
+    ├── 10_admin_updates.sql        # Register number column, indexes, and student pre-staging
+    ├── 11_hod_faculty_updates.sql  # Custom in-charge roles, reassignment history table, In cabin status
     ├── migrations/                 # Version-tracked migration history
     └── _deprecated/                # Deprecated scripts containing direct auth writes
 ```

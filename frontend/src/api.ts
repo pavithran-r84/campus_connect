@@ -100,6 +100,108 @@ function buildFreePeriods(
   return freePeriods;
 }
 
+function isHodFaculty(fac: RecordItem | null | undefined): boolean {
+  if (!fac) return false;
+  const alias = String(fac.faculty_alias || '').trim().toLowerCase();
+  const desig = String(fac.designation || '').trim().toLowerCase();
+  return alias === 'faculty2' || desig.includes('head') || desig.includes('hod');
+}
+
+async function enrichFacultyWithFreePeriods(
+  facultyIds: string[],
+  nowIso: string,
+): Promise<Map<string, ReturnType<typeof buildFreePeriods>>> {
+  const uniqueIds = Array.from(new Set(facultyIds.filter(Boolean)));
+  const result = new Map<string, ReturnType<typeof buildFreePeriods>>();
+  if (uniqueIds.length === 0) return result;
+
+  const [taughtRes, availRes] = await Promise.all([
+    supabase
+      .from('student_timetable_view')
+      .select('faculty_id, day_of_week, period_number')
+      .in('faculty_id', uniqueIds),
+    supabase
+      .from('availability_updates')
+      .select('*')
+      .in('faculty_id', uniqueIds)
+      .order('created_at', { ascending: false }),
+  ]);
+
+  const taughtByFac = new Map<string, Set<string>>();
+  (taughtRes.data || []).forEach((e) => {
+    const fId = String(e.faculty_id || '');
+    if (!fId || !e.period_number) return;
+    if (!taughtByFac.has(fId)) taughtByFac.set(fId, new Set<string>());
+    taughtByFac.get(fId)!.add(`${e.day_of_week}_${e.period_number}`);
+  });
+
+  const availByFac = new Map<string, RecordItem[]>();
+  (availRes.data || []).forEach((a) => {
+    const fId = String(a.faculty_id || '');
+    if (!fId) return;
+    if (!availByFac.has(fId)) availByFac.set(fId, []);
+    availByFac.get(fId)!.push(a as RecordItem);
+  });
+
+  for (const fId of uniqueIds) {
+    const taughtSlots = taughtByFac.get(fId) || new Set<string>();
+    const availList = availByFac.get(fId) || [];
+    result.set(fId, buildFreePeriods(taughtSlots, availList, nowIso));
+  }
+
+  return result;
+}
+
+function generateClientPassword(length = 14): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*';
+  const bytes = new Uint8Array(length);
+  globalThis.crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += chars[bytes[i] % chars.length];
+  }
+  return out;
+}
+
+interface AuthProvisionInput {
+  email: string;
+  password: string;
+  role: UserRole;
+  display_name: string;
+  register_number?: string;
+}
+
+interface AuthProvisionResult {
+  email: string;
+  password?: string;
+  user_id?: string;
+  status: 'created' | 'reused' | 'error';
+  error?: string;
+}
+
+async function provisionAuthUsersViaEdge(users: AuthProvisionInput[]): Promise<{
+  results: AuthProvisionResult[];
+  warning?: string;
+}> {
+  if (users.length === 0) return { results: [] };
+  const { data, error } = await supabase.functions.invoke('admin-create-users', {
+    body: { users },
+  });
+
+  if (error) {
+    return {
+      results: [],
+      warning: `Auth account provisioning endpoint (admin-create-users) could not be reached (${error.message}). Directory rows were saved, but login accounts must be provisioned via scripts/import_csv.mjs or by deploying supabase/functions/admin-create-users.`,
+    };
+  }
+
+  const parsed = (data || {}) as { results?: AuthProvisionResult[]; error?: string };
+  if (parsed.error) {
+    return { results: [], warning: parsed.error };
+  }
+  return { results: parsed.results || [] };
+}
+
 function resolveStudentBatchInfo(classCodeLike: unknown, fallbackYear?: unknown) {
   const code = typeof classCodeLike === 'string' ? classCodeLike.trim().toUpperCase() : '';
   const batch = extractBatchFromClassCode(code);
@@ -126,9 +228,10 @@ function resolveStudentBatchInfo(classCodeLike: unknown, fallbackYear?: unknown)
 function matchesStudentClass(entry: RecordItem, stu: RecordItem): boolean {
   const stuCode = String(stu.class_code || stu.section || '').trim().toUpperCase();
   const entryCode = String(entry.class_code || entry.class_name || '').trim().toUpperCase();
-  if (!entryCode) return true;
+  if (!entryCode) return false;
   if (stuCode) {
-    return entryCode === stuCode || entryCode.includes(stuCode);
+    if (entryCode === stuCode) return true;
+    return entryCode.split(/[,/;\s]+/).includes(stuCode);
   }
   const yearStr = stu.year ? String(stu.year) : '';
   return Boolean(yearStr && entryCode.includes(yearStr));
@@ -223,7 +326,7 @@ export const api = {
       } as unknown as T;
     }
 
-    // 3. Student: "My faculty"
+    // 3. Student: "My faculty" (uses student_timetable_view so RLS allows student access)
     if (route === '/student/my-faculty') {
       const user = await getCurrentUserProfile();
       if (!user) throw new ApiError('Authentication required', 401);
@@ -244,48 +347,43 @@ export const api = {
 
       const stuBatchInfo = resolveStudentBatchInfo(stu.class_code || stu.section, stu.year);
 
-      // Find published timetable entries for this class
-      const { data: publishedUploads } = await supabase
-        .from('timetable_uploads')
-        .select('id')
-        .eq('status', 'published');
+      // Fetch published timetable entries from student_timetable_view (accessible to students under RLS)
+      const [viewRes, facRes] = await Promise.all([
+        supabase
+          .from('student_timetable_view')
+          .select('id, faculty_id, class_code, course_label, faculty_name, faculty_alias, is_hod'),
+        supabase
+          .from('faculty_profiles')
+          .select('id, faculty_id, faculty_alias, full_name, designation, email, phone, cabin, office_hours, is_active'),
+      ]);
 
-      const uploadIds = (publishedUploads || []).map((u) => u.id);
-      let classEntries: RecordItem[] = [];
+      const facById = new Map<string, RecordItem>();
+      (facRes.data || []).forEach((f) => {
+        facById.set(String(f.id), f as RecordItem);
+      });
 
-      if (uploadIds.length > 0) {
-        const { data: entries } = await supabase
-          .from('timetable_entries')
-          .select(`
-            id, upload_id, faculty_id, day_of_week, period_number, start_time, end_time, course_label, class_code, class_name, room_number,
-            faculty:faculty_profiles(id, faculty_id, full_name, designation, email, phone, cabin, is_active, user_id)
-          `)
-          .in('upload_id', uploadIds);
-
-        classEntries = (entries || []).filter((e) => matchesStudentClass(e as RecordItem, stu as RecordItem));
-      }
+      const classEntries = (viewRes.data || []).filter((e) => matchesStudentClass(e as RecordItem, stu as RecordItem));
 
       // Group by faculty
       const facultyMap = new Map<string, RecordItem>();
       for (const entry of classEntries) {
-        const f = entry.faculty as RecordItem;
-        if (!f || f.is_active === false) continue;
-        const facId = String(f.id);
+        const facId = String(entry.faculty_id || '');
+        if (!facId) continue;
+        const f = facById.get(facId);
+        if (f && f.is_active === false) continue;
 
         if (!facultyMap.has(facId)) {
-          // Check if HOD
-          const isHod = String(f.designation || '').toLowerCase().includes('head') || String(f.designation || '').toLowerCase().includes('hod');
-
+          const isHod = Boolean(entry.is_hod) || isHodFaculty(f);
           facultyMap.set(facId, {
-            id: f.id,
-            faculty_id: f.faculty_id,
-            name: isHod ? 'HOD' : f.full_name,
-            cabin: f.cabin || 'Not recorded',
-            email: isHod ? 'hod.cse@institution.edu' : f.email,
-            phone: isHod ? 'Department Office' : f.phone,
+            id: facId,
+            faculty_id: f?.faculty_id || entry.faculty_alias || facId,
+            name: isHod ? 'HOD' : (f?.full_name || entry.faculty_name || 'Faculty'),
+            cabin: isHod ? 'Department Office' : (f?.cabin || 'Not recorded'),
+            email: isHod ? 'hod@kare.ac.in' : (f?.email || '—'),
+            phone: isHod ? 'Department Office' : (f?.phone || '—'),
+            office_hours: isHod ? 'By appointment' : (f?.office_hours || '—'),
             is_hod: isHod,
             subjects: new Set<string>(),
-            all_taught_periods: new Set<string>(),
           });
         }
 
@@ -293,64 +391,27 @@ export const api = {
         if (entry.course_label) (facData.subjects as Set<string>).add(String(entry.course_label));
       }
 
-      // For non-HOD faculty, compute free periods and current reported availability
       const facultyList = Array.from(facultyMap.values());
-      const now = new Date().toISOString();
+      const nonHodIds = facultyList.filter((f) => !f.is_hod).map((f) => String(f.id));
+      const freePeriodsMap = await enrichFacultyWithFreePeriods(nonHodIds, new Date().toISOString());
 
-      const result = await Promise.all(
-        facultyList.map(async (fac) => {
-          const subjects = Array.from(fac.subjects as Set<string>).join(', ') || 'CSE Department Subject';
-
-          if (fac.is_hod) {
-            // Rule D7: Do not reveal HOD's full schedule or other free periods to students
-            return {
-              id: fac.id,
-              faculty_id: fac.faculty_id,
-              name: fac.name,
-              cabin: fac.cabin,
-              email: fac.email,
-              phone: fac.phone,
-              subject: subjects,
-              is_hod: true,
-              free_periods: [],
-            };
-          }
-
-          // Fetch all taught entries for this faculty across all classes
-          const { data: allTaught } = await supabase
-            .from('timetable_entries')
-            .select('day_of_week, period_number, start_time, end_time')
-            .eq('faculty_id', fac.id)
-            .in('upload_id', uploadIds);
-
-          const taughtSlots = new Set<string>();
-          (allTaught || []).forEach((e) => {
-            if (e.period_number) taughtSlots.add(`${e.day_of_week}_${e.period_number}`);
-          });
-
-          // Fetch recent availability updates
-          const { data: availList } = await supabase
-            .from('availability_updates')
-            .select('*')
-            .eq('faculty_id', fac.id)
-            .order('created_at', { ascending: false });
-
-          // Build free periods (Mon-Fri, 8 periods) from single source of truth
-          const freePeriods = buildFreePeriods(taughtSlots, availList || [], now);
-
-          return {
-            id: fac.id,
-            faculty_id: fac.faculty_id,
-            name: fac.name,
-            cabin: fac.cabin,
-            email: fac.email,
-            phone: fac.phone,
-            subject: subjects,
-            is_hod: false,
-            free_periods: freePeriods,
-          };
-        })
-      );
+      const result = facultyList.map((fac) => {
+        const subjects = Array.from(fac.subjects as Set<string>).join(', ') || 'CSE Department Subject';
+        const isHod = Boolean(fac.is_hod);
+        return {
+          id: fac.id,
+          faculty_id: fac.faculty_id,
+          name: fac.name,
+          cabin: fac.cabin,
+          email: fac.email,
+          phone: fac.phone,
+          office_hours: fac.office_hours,
+          subject: subjects,
+          is_hod: isHod,
+          // Rule D7: Do not reveal HOD's full schedule or free periods to students
+          free_periods: isHod ? [] : (freePeriodsMap.get(String(fac.id)) || []),
+        };
+      });
 
       return {
         class_info: {
@@ -374,24 +435,20 @@ export const api = {
 
       const lastSeen = stu?.last_seen_notifications_at || '1970-01-01T00:00:00Z';
 
-      // Get published timetable entries for student class
-      const { data: publishedUploads } = await supabase
-        .from('timetable_uploads')
-        .select('id')
-        .eq('status', 'published');
-
-      const uploadIds = (publishedUploads || []).map((u) => u.id);
       let facultyIds: string[] = [];
-
-      if (uploadIds.length > 0 && stu && (stu.class_code || stu.section || stu.year)) {
+      if (stu && (stu.class_code || stu.section || stu.year)) {
         const { data: entries } = await supabase
-          .from('timetable_entries')
-          .select('faculty_id, class_code, class_name')
-          .in('upload_id', uploadIds);
+          .from('student_timetable_view')
+          .select('faculty_id, class_code');
 
-        facultyIds = (entries || [])
-          .filter((e) => matchesStudentClass(e as RecordItem, stu as RecordItem))
-          .map((e) => e.faculty_id);
+        facultyIds = Array.from(
+          new Set(
+            (entries || [])
+              .filter((e) => matchesStudentClass(e as RecordItem, stu as RecordItem))
+              .map((e) => String(e.faculty_id))
+              .filter(Boolean),
+          ),
+        );
       }
 
       // Query availability updates for student's faculty
@@ -434,7 +491,7 @@ export const api = {
       return { notifications, unread_count: unreadCount } as unknown as T;
     }
 
-    // 5. In-Charges (Batch coordinators derived from class_code values, and Custom/Other in-charges)
+    // 5. In-Charges (reuses student_timetable_view + enrichFacultyWithFreePeriods like "My faculty")
     if (route === '/in-charges') {
       const [respRes, ttClassRes, stuClassRes] = await Promise.all([
         supabase
@@ -443,12 +500,12 @@ export const api = {
             id, name, role_name, description, year_scope, is_year_coordinator, is_custom_role, is_active,
             assignments:faculty_responsibilities(
               effective_from, effective_to,
-              faculty:faculty_profiles(id, faculty_id, full_name, email, phone, cabin, office_hours, is_active)
+              faculty:faculty_profiles(id, faculty_id, faculty_alias, designation, full_name, email, phone, cabin, office_hours, is_active)
             )
           `)
           .eq('is_active', true)
           .order('name'),
-        supabase.from('timetable_entries').select('class_code, class_name'),
+        supabase.from('student_timetable_view').select('class_code'),
         supabase.from('student_profiles').select('class_code, section'),
       ]);
 
@@ -457,13 +514,24 @@ export const api = {
 
       const batchSet = new Set<number>();
       for (const e of ttClassRes.data || []) {
-        const b = extractBatchFromClassCode(e.class_code || e.class_name);
+        const b = extractBatchFromClassCode(e.class_code);
         if (b && !isBatchGraduated(b)) batchSet.add(b);
       }
       for (const s of stuClassRes.data || []) {
         const b = extractBatchFromClassCode(s.class_code || s.section);
         if (b && !isBatchGraduated(b)) batchSet.add(b);
       }
+
+      // Collect non-HOD faculty IDs across all active assignments so free periods are fetched in one batch
+      const assignedNonHodIds: string[] = [];
+      for (const r of respList) {
+        const activeAssignment = (r.assignments || []).find((a: RecordItem) => (a.faculty as RecordItem)?.is_active);
+        const fac = activeAssignment?.faculty as RecordItem | undefined;
+        if (fac?.id && !isHodFaculty(fac)) {
+          assignedNonHodIds.push(String(fac.id));
+        }
+      }
+      const freePeriodsMap = await enrichFacultyWithFreePeriods(assignedNonHodIds, new Date().toISOString());
 
       const batchCoordinators: RecordItem[] = [];
       const customInCharges: RecordItem[] = [];
@@ -472,6 +540,7 @@ export const api = {
       for (const r of respList) {
         const activeAssignment = (r.assignments || []).find((a: RecordItem) => (a.faculty as RecordItem)?.is_active);
         const fac = activeAssignment?.faculty as RecordItem | undefined;
+        const isHod = isHodFaculty(fac);
 
         const batchScope = parseBatchScope(r.year_scope);
         const isGraduatedBatch = batchScope ? isBatchGraduated(batchScope) : false;
@@ -484,6 +553,7 @@ export const api = {
           ? `${batchScope} Batch Coordinator`
           : (r.role_name || r.name);
 
+        const facId = fac?.id ? String(fac.id) : undefined;
         const item = {
           id: r.id,
           name: roleTitle,
@@ -497,16 +567,17 @@ export const api = {
           batch_label: batchScope ? formatBatchWithYear(batchScope) : null,
           is_year_coordinator: r.is_year_coordinator,
           is_custom_role: r.is_custom_role,
-          faculty_id: fac?.id,
-          faculty_name: fac?.full_name || 'Unassigned',
-          cabin: fac?.cabin || '—',
-          email: fac?.email || '—',
-          phone: fac?.phone || '—',
-          office_hours: fac?.office_hours || '—',
+          faculty_id: facId,
+          faculty_name: isHod ? 'HOD' : (fac?.full_name || 'Unassigned'),
+          cabin: isHod ? 'Department Office' : (fac?.cabin || '—'),
+          email: isHod ? 'hod@kare.ac.in' : (fac?.email || '—'),
+          phone: isHod ? 'Department Office' : (fac?.phone || '—'),
+          office_hours: isHod ? 'By appointment' : (fac?.office_hours || '—'),
+          is_hod: isHod,
+          free_periods: facId && !isHod ? (freePeriodsMap.get(facId) || []) : [],
         };
 
         if (r.is_year_coordinator && batchScope) {
-          // Exclude graduated batches from active batch coordinator list (keep DB history intact)
           if (!isGraduatedBatch) {
             batchCoordinators.push(item);
           }
@@ -949,35 +1020,9 @@ export const api = {
         } as unknown as T;
       }
 
-      // Regular faculty: calculate free periods from published timetables
-      const { data: publishedUploads } = await supabase
-        .from('timetable_uploads')
-        .select('id')
-        .eq('status', 'published');
-
-      const uploadIds = (publishedUploads || []).map((u) => u.id);
-      const taughtSlots = new Set<string>();
-
-      if (uploadIds.length > 0) {
-        const { data: allTaught } = await supabase
-          .from('timetable_entries')
-          .select('day_of_week, period_number')
-          .eq('faculty_id', fac.id)
-          .in('upload_id', uploadIds);
-
-        (allTaught || []).forEach((e) => {
-          if (e.period_number) taughtSlots.add(`${e.day_of_week}_${e.period_number}`);
-        });
-      }
-
-      const { data: availList } = await supabase
-        .from('availability_updates')
-        .select('*')
-        .eq('faculty_id', fac.id)
-        .order('created_at', { ascending: false });
-
-      const now = new Date().toISOString();
-      const freePeriods = buildFreePeriods(taughtSlots, availList || [], now);
+      // Regular faculty: calculate free periods using the shared student_timetable_view helper
+      const freePeriodsMap = await enrichFacultyWithFreePeriods([String(fac.id)], new Date().toISOString());
+      const freePeriods = freePeriodsMap.get(String(fac.id)) || [];
 
       return {
         id: fac.id,
@@ -1854,7 +1899,7 @@ export const api = {
       return { answer, sources } as unknown as T;
     }
 
-    // 10. Admin creates single faculty
+    // 10. Admin creates single faculty (with confirmed Auth provisioning when Edge Function is deployed)
     if (route === '/faculty') {
       const user = await getCurrentUserProfile();
       if (!user || user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
@@ -1870,16 +1915,24 @@ export const api = {
 
       const aliasOrEmail = (payload.alias_or_email || '').trim();
       const isEmail = aliasOrEmail.includes('@');
-      const alias = isEmail ? aliasOrEmail.split('@')[0] : aliasOrEmail;
-      const email = isEmail ? aliasOrEmail.toLowerCase() : `${alias}@kare.ac.in`;
+      const alias = (isEmail ? aliasOrEmail.split('@')[0] : aliasOrEmail).trim();
+      const email = isEmail ? aliasOrEmail.toLowerCase() : `${alias.toLowerCase()}@kare.ac.in`;
       const facultyId = alias.toUpperCase().startsWith('FAC_') ? alias.toUpperCase() : `FAC_${alias}`;
+      const displayName = payload.display_name.trim();
+      const generatedPassword = generateClientPassword();
+
+      const authRes = await provisionAuthUsersViaEdge([
+        { email, password: generatedPassword, role: 'faculty', display_name: displayName },
+      ]);
+      const authItem = authRes.results.find((r) => r.email === email);
 
       const { data, error } = await supabase
         .from('faculty_profiles')
         .insert({
+          user_id: authItem?.user_id || null,
           faculty_id: facultyId,
           faculty_alias: alias,
-          full_name: payload.display_name.trim(),
+          full_name: displayName,
           email,
           designation: payload.designation?.trim() || 'Faculty',
           cabin: payload.cabin?.trim() || null,
@@ -1891,10 +1944,14 @@ export const api = {
         .single();
 
       if (error) throw new ApiError(error.message, 400);
-      return data as unknown as T;
+      return {
+        ...data,
+        credentials: authItem?.status === 'created' ? [{ email, password: authItem.password, role: 'faculty' }] : [],
+        auth_warning: authRes.warning || authItem?.error || undefined,
+      } as unknown as T;
     }
 
-    // 11. Admin creates single student
+    // 11. Admin creates single student (with confirmed Auth provisioning when Edge Function is deployed)
     if (route === '/students') {
       const user = await getCurrentUserProfile();
       if (!user || user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
@@ -1913,10 +1970,17 @@ export const api = {
       const classCode = (payload.class_code || '').trim().toUpperCase();
       if (!classCode) throw new ApiError('Class code is required', 400);
       const calculatedYear = resolveStudentBatchInfo(classCode, payload.year).year;
+      const email = `${regNo.toLowerCase()}@klu.ac.in`;
+
+      const authRes = await provisionAuthUsersViaEdge([
+        { email, password: regNo, role: 'student', display_name: studentName, register_number: regNo },
+      ]);
+      const authItem = authRes.results.find((r) => r.email === email);
 
       const { data, error } = await supabase
         .from('student_profiles')
         .insert({
+          user_id: authItem?.user_id || null,
           student_id: regNo,
           register_number: regNo,
           class_code: classCode,
@@ -1927,7 +1991,11 @@ export const api = {
         .single();
 
       if (error) throw new ApiError(error.message, 400);
-      return data as unknown as T;
+      return {
+        ...data,
+        credentials: authItem?.status === 'created' ? [{ email, password: regNo, role: 'student' }] : [],
+        auth_warning: authRes.warning || authItem?.error || undefined,
+      } as unknown as T;
     }
 
     // 12. Admin bulk import faculty
@@ -1948,48 +2016,63 @@ export const api = {
         throw new ApiError('No rows provided for import', 400);
       }
 
-      let count = 0;
-      for (const row of rows) {
+      const prepared = rows.map((row) => {
         const aliasOrEmail = (row.alias_or_email || '').trim();
         const isEmail = aliasOrEmail.includes('@');
-        const alias = isEmail ? aliasOrEmail.split('@')[0] : aliasOrEmail;
-        const email = isEmail ? aliasOrEmail.toLowerCase() : `${alias}@kare.ac.in`;
+        const alias = (isEmail ? aliasOrEmail.split('@')[0] : aliasOrEmail).trim();
+        const email = isEmail ? aliasOrEmail.toLowerCase() : `${alias.toLowerCase()}@kare.ac.in`;
         const facultyId = alias.toUpperCase().startsWith('FAC_') ? alias.toUpperCase() : `FAC_${alias}`;
+        const displayName = (row.display_name || alias).trim();
+        return { row, alias, email, facultyId, displayName, password: generateClientPassword() };
+      });
 
-        // Upsert by faculty_alias or faculty_id
+      const authRes = await provisionAuthUsersViaEdge(
+        prepared.map((p) => ({ email: p.email, password: p.password, role: 'faculty', display_name: p.displayName })),
+      );
+      const authByEmail = new Map(authRes.results.map((r) => [r.email, r]));
+
+      let count = 0;
+      for (const item of prepared) {
+        const authItem = authByEmail.get(item.email);
         const { data: existing } = await supabase
           .from('faculty_profiles')
-          .select('id')
-          .or(`faculty_alias.eq.${alias},faculty_id.eq.${facultyId}`)
+          .select('id, user_id')
+          .or(`faculty_alias.eq.${item.alias},faculty_id.eq.${item.facultyId}`)
           .maybeSingle();
 
         if (existing) {
           await supabase.from('faculty_profiles').update({
-            full_name: (row.display_name || alias).trim(),
-            designation: row.designation?.trim() || 'Faculty',
-            cabin: row.cabin?.trim() || null,
-            phone: row.phone?.trim() || null,
-            office_hours: row.office_hours?.trim() || null,
-            email,
+            user_id: existing.user_id || authItem?.user_id || null,
+            full_name: item.displayName,
+            designation: item.row.designation?.trim() || 'Faculty',
+            cabin: item.row.cabin?.trim() || null,
+            phone: item.row.phone?.trim() || null,
+            office_hours: item.row.office_hours?.trim() || null,
+            email: item.email,
           }).eq('id', existing.id);
         } else {
           const { error: insErr } = await supabase.from('faculty_profiles').insert({
-            faculty_id: facultyId,
-            faculty_alias: alias,
-            full_name: (row.display_name || alias).trim(),
-            email,
-            designation: row.designation?.trim() || 'Faculty',
-            cabin: row.cabin?.trim() || null,
-            phone: row.phone?.trim() || null,
-            office_hours: row.office_hours?.trim() || null,
+            user_id: authItem?.user_id || null,
+            faculty_id: item.facultyId,
+            faculty_alias: item.alias,
+            full_name: item.displayName,
+            email: item.email,
+            designation: item.row.designation?.trim() || 'Faculty',
+            cabin: item.row.cabin?.trim() || null,
+            phone: item.row.phone?.trim() || null,
+            office_hours: item.row.office_hours?.trim() || null,
             is_active: true,
           });
-          if (insErr) throw new ApiError(`Error importing ${alias}: ${insErr.message}`, 400);
+          if (insErr) throw new ApiError(`Error importing ${item.alias}: ${insErr.message}`, 400);
         }
         count++;
       }
 
-      return { count } as unknown as T;
+      const createdCredentials = authRes.results
+        .filter((r) => r.status === 'created' && r.password)
+        .map((r) => ({ email: r.email, password: r.password!, role: 'faculty' }));
+
+      return { count, credentials: createdCredentials, auth_warning: authRes.warning } as unknown as T;
     }
 
     // 13. Admin bulk import students
@@ -2008,40 +2091,144 @@ export const api = {
         throw new ApiError('No rows provided for import', 400);
       }
 
-      let count = 0;
-      for (const row of rows) {
+      const prepared = rows.map((row) => {
         const regNo = (row.register_number || '').trim();
         const classCode = (row.class_code || '').trim().toUpperCase();
         const yearNum = resolveStudentBatchInfo(classCode, row.year).year;
+        const email = `${regNo.toLowerCase()}@klu.ac.in`;
+        const displayName = (row.name || regNo).trim();
+        return { regNo, classCode, yearNum, email, displayName };
+      });
 
+      const authRes = await provisionAuthUsersViaEdge(
+        prepared.map((p) => ({
+          email: p.email,
+          password: p.regNo,
+          role: 'student',
+          display_name: p.displayName,
+          register_number: p.regNo,
+        })),
+      );
+      const authByEmail = new Map(authRes.results.map((r) => [r.email, r]));
+
+      let count = 0;
+      for (const item of prepared) {
+        const authItem = authByEmail.get(item.email);
         const { data: existing } = await supabase
           .from('student_profiles')
-          .select('id')
-          .or(`student_id.eq.${regNo},register_number.eq.${regNo}`)
+          .select('id, user_id')
+          .or(`student_id.eq.${item.regNo},register_number.eq.${item.regNo}`)
           .maybeSingle();
 
         if (existing) {
           await supabase.from('student_profiles').update({
-            register_number: regNo,
-            student_id: regNo,
-            class_code: classCode,
-            section: classCode,
-            year: yearNum,
+            user_id: existing.user_id || authItem?.user_id || null,
+            register_number: item.regNo,
+            student_id: item.regNo,
+            class_code: item.classCode,
+            section: item.classCode,
+            year: item.yearNum,
           }).eq('id', existing.id);
         } else {
           const { error: insErr } = await supabase.from('student_profiles').insert({
-            student_id: regNo,
-            register_number: regNo,
-            class_code: classCode,
-            section: classCode,
-            year: yearNum,
+            user_id: authItem?.user_id || null,
+            student_id: item.regNo,
+            register_number: item.regNo,
+            class_code: item.classCode,
+            section: item.classCode,
+            year: item.yearNum,
           });
-          if (insErr) throw new ApiError(`Error importing student ${regNo}: ${insErr.message}`, 400);
+          if (insErr) throw new ApiError(`Error importing student ${item.regNo}: ${insErr.message}`, 400);
         }
         count++;
       }
 
-      return { count } as unknown as T;
+      const createdCredentials = authRes.results
+        .filter((r) => r.status === 'created' && r.password)
+        .map((r) => ({ email: r.email, password: r.password!, role: 'student' }));
+
+      return { count, credentials: createdCredentials, auth_warning: authRes.warning } as unknown as T;
+    }
+
+    // 14. Admin creates single confirmed Auth account (/app/admin)
+    if (route === '/admin/create-user') {
+      const user = await getCurrentUserProfile();
+      if (!user || user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
+
+      const payload = body as {
+        email: string;
+        password: string;
+        role: UserRole;
+        display_name: string;
+        register_number?: string;
+        faculty_id?: string;
+        cabin?: string;
+        class_code?: string;
+      };
+
+      const targetEmail = String(payload.email || '').trim().toLowerCase();
+      const targetPassword = String(payload.password ?? '');
+      if (!targetEmail || !targetPassword) throw new ApiError('Email and password are required', 400);
+
+      const authRes = await provisionAuthUsersViaEdge([
+        {
+          email: targetEmail,
+          password: targetPassword,
+          role: payload.role,
+          display_name: String(payload.display_name || targetEmail).trim(),
+          register_number: payload.register_number,
+        },
+      ]);
+
+      if (authRes.warning) throw new ApiError(authRes.warning, 400);
+      const item = authRes.results[0];
+      if (!item || item.status === 'error' || !item.user_id) {
+        throw new ApiError(item?.error || 'Failed to provision Auth user', 400);
+      }
+
+      if (payload.role === 'faculty' && payload.faculty_id?.trim()) {
+        await supabase
+          .from('faculty_profiles')
+          .update({
+            user_id: item.user_id,
+            cabin: payload.cabin?.trim() || null,
+          })
+          .ilike('faculty_id', payload.faculty_id.trim());
+      } else if (payload.role === 'student') {
+        const regNo = (payload.register_number || '').trim();
+        const normalizedClassCode = (payload.class_code || '').trim().toUpperCase();
+        const calculatedYear = normalizedClassCode ? resolveStudentBatchInfo(normalizedClassCode).year : null;
+        await supabase.from('student_profiles').insert({
+          user_id: item.user_id,
+          student_id: regNo || null,
+          register_number: regNo || null,
+          class_code: normalizedClassCode || null,
+          section: normalizedClassCode || null,
+          year: calculatedYear,
+        });
+      }
+
+      return { user_id: item.user_id, email: targetEmail, status: item.status } as unknown as T;
+    }
+
+    // 15. Admin bulk deactivate selected user accounts (/app/admin)
+    if (route === '/users/bulk-deactivate') {
+      const user = await getCurrentUserProfile();
+      if (!user || user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
+
+      const { user_ids } = (body as { user_ids?: string[] }) || {};
+      const targetIds = Array.from(new Set((user_ids || []).map(String))).filter((id) => id && id !== user.id);
+      if (targetIds.length === 0) {
+        throw new ApiError('Select at least one other active account to deactivate.', 400);
+      }
+
+      const { error } = await supabase
+        .from('profiles')
+        .update({ is_active: false })
+        .in('id', targetIds);
+      if (error) throw new ApiError(error.message, 400);
+
+      return { count: targetIds.length } as unknown as T;
     }
 
     throw new ApiError(`Endpoint POST ${path} not implemented`, 404);

@@ -235,21 +235,27 @@ async function main() {
       auth: { autoRefreshToken: false, persistSession: false },
     });
 
-    // Cache existing auth users
-    const { data: userListData, error: listErr } = await supabase.auth.admin.listUsers({ page: 1, perPage: 1000 });
-    if (listErr) {
-      console.error('\n[Error] Supabase rejected the service_role key when calling the Admin Auth API:');
-      console.error(`  ${listErr.message}`);
-      console.error('\nPossible causes:');
-      console.error('  1. Quotes in Command Prompt: in CMD, `set KEY="val"` includes the quotes in the value.');
-      console.error('     Fix: use `set SUPABASE_SERVICE_ROLE_KEY=eyJh...` without quotes.');
-      console.error('  2. Wrong key: copied "anon" public key instead of "service_role" secret key.');
-      console.error('     Fix: Supabase Dashboard -> Project Settings -> API -> Project API Keys -> service_role.');
-      console.error('  3. Incomplete paste: the service_role key is long; ensure the entire string was pasted.\n');
-      process.exit(1);
-    }
-    for (const u of userListData?.users || []) {
-      if (u.email) authUsersByEmail.set(u.email.toLowerCase(), u);
+    // Cache all existing auth users across pages
+    let page = 1;
+    while (true) {
+      const { data: userListData, error: listErr } = await supabase.auth.admin.listUsers({ page, perPage: 1000 });
+      if (listErr) {
+        console.error('\n[Error] Supabase rejected the service_role key when calling the Admin Auth API:');
+        console.error(`  ${listErr.message}`);
+        console.error('\nPossible causes:');
+        console.error('  1. Quotes in Command Prompt: in CMD, `set KEY="val"` includes the quotes in the value.');
+        console.error('     Fix: use `set SUPABASE_SERVICE_ROLE_KEY=eyJh...` without quotes.');
+        console.error('  2. Wrong key: copied "anon" public key instead of "service_role" secret key.');
+        console.error('     Fix: Supabase Dashboard -> Project Settings -> API -> Project API Keys -> service_role.');
+        console.error('  3. Incomplete paste: the service_role key is long; ensure the entire string was pasted.\n');
+        process.exit(1);
+      }
+      const batch = userListData?.users || [];
+      for (const u of batch) {
+        if (u.email) authUsersByEmail.set(u.email.toLowerCase(), u);
+      }
+      if (batch.length < 1000) break;
+      page++;
     }
   }
 
@@ -462,14 +468,12 @@ async function main() {
   ];
 
   for (const stu of demoStudents) {
-    const studentEmail = `${stu.registerNumber}@klu.ac.in`;
+    const studentEmail = `${stu.registerNumber.toLowerCase()}@klu.ac.in`;
     try {
-      // Check if user already exists under new register email or legacy email
+      // Match strictly on {register_number}@klu.ac.in so legacy @kare.ac.in demo accounts remain separate/as-is
       let userRes = null;
       if (authUsersByEmail.has(studentEmail)) {
         userRes = { id: authUsersByEmail.get(studentEmail).id, reused: true };
-      } else if (stu.legacyEmail && authUsersByEmail.has(stu.legacyEmail)) {
-        userRes = { id: authUsersByEmail.get(stu.legacyEmail).id, reused: true };
       } else {
         // Initial password equals the register number
         if (isDryRun || !supabase) {

@@ -228,11 +228,25 @@ async function main() {
 
   let createClient;
   let supabase = null;
+  const authUsersByEmail = new Map();
   if (!isDryRun) {
     createClient = await loadSupabase();
     supabase = createClient(supabaseUrl, serviceKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
+
+    // Paginate through all auth users so >50 accounts are never missed
+    let page = 1;
+    while (true) {
+      const { data: userList, error: listErr } = await supabase.auth.admin.listUsers({ page, perPage: 1000 });
+      if (listErr) throw listErr;
+      const batch = userList?.users || [];
+      for (const u of batch) {
+        if (u.email) authUsersByEmail.set(u.email.toLowerCase(), u);
+      }
+      if (batch.length < 1000) break;
+      page++;
+    }
   }
 
   const outputDir = path.resolve(ROOT_DIR, 'output');
@@ -272,8 +286,7 @@ async function main() {
         // 1. Check existing Auth user or create
         let userId = null;
         let password = null;
-        const { data: userList } = await supabase.auth.admin.listUsers();
-        const existingAuth = (userList?.users || []).find((u) => u.email?.toLowerCase() === email);
+        const existingAuth = authUsersByEmail.get(email);
 
         if (existingAuth) {
           userId = existingAuth.id;
@@ -287,6 +300,7 @@ async function main() {
           });
           if (createErr) throw createErr;
           userId = newUser.user.id;
+          authUsersByEmail.set(email, newUser.user);
 
           // Record generated credentials
           fs.appendFileSync(
@@ -347,7 +361,7 @@ async function main() {
           throw new Error('Missing required register_number or email');
         }
         const studentId = regNo || data.student_id || `STU_${idx + 1}`;
-        const email = data.email ? data.email.trim().toLowerCase() : `${regNo}@klu.ac.in`;
+        const email = data.email ? data.email.trim().toLowerCase() : `${regNo.toLowerCase()}@klu.ac.in`;
         const rawClassCode = (data.class_code || data.section || '').trim().toUpperCase();
         const classCode = rawClassCode || null;
         const section = (data.section || '').trim().toUpperCase() || classCode || null;
@@ -367,8 +381,7 @@ async function main() {
         // 1. Check or create Auth user
         let userId = null;
         let password = null;
-        const { data: userList } = await supabase.auth.admin.listUsers();
-        const existingAuth = (userList?.users || []).find((u) => u.email?.toLowerCase() === email);
+        const existingAuth = authUsersByEmail.get(email);
 
         if (existingAuth) {
           userId = existingAuth.id;
@@ -382,6 +395,7 @@ async function main() {
           });
           if (createErr) throw createErr;
           userId = newUser.user.id;
+          authUsersByEmail.set(email, newUser.user);
 
           fs.appendFileSync(
             credPath,

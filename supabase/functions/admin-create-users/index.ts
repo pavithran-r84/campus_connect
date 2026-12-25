@@ -13,6 +13,7 @@ interface ProvisionUserInput {
   display_name: string;
   register_number?: string;
   reset_password?: boolean;
+  allow_existing?: boolean;
 }
 
 Deno.serve(async (req: Request) => {
@@ -129,7 +130,18 @@ Deno.serve(async (req: Request) => {
             },
           });
           if (createErr || !created.user) {
-            throw createErr || new Error('Failed to create Auth user.');
+            console.error('[admin-create-users] createUser failed:', normalizedEmail, createErr);
+            throw new Error(`Error creating user (${normalizedEmail}): ${createErr?.message || 'No user returned.'}`);
+          }
+          if (!created.user.email_confirmed_at) {
+            console.warn('[admin-create-users] createUser returned unconfirmed user; forcing email_confirm:', normalizedEmail);
+            const { error: confErr } = await adminClient.auth.admin.updateUserById(created.user.id, {
+              email_confirm: true,
+            });
+            if (confErr) {
+              console.error('[admin-create-users] confirm fallback failed:', normalizedEmail, confErr);
+              throw new Error(`User created but failed to confirm email: ${confErr.message}`);
+            }
           }
           userId = created.user.id;
           authByEmail.set(normalizedEmail, userId);
@@ -139,8 +151,16 @@ Deno.serve(async (req: Request) => {
             password: rawPassword,
             email_confirm: true,
           });
-          if (resetErr) throw resetErr;
+          if (resetErr) {
+            console.error('[admin-create-users] updateUserById reset failed:', normalizedEmail, resetErr);
+            throw new Error(`Error resetting password (${normalizedEmail}): ${resetErr.message}`);
+          }
           status = 'reset';
+        } else if (!item.allow_existing) {
+          // Option (b): refuse silent password skip on existing email during single-create
+          const msg = `Account already exists for ${normalizedEmail}. Use Reset password instead.`;
+          results.push({ email: normalizedEmail, status: 'error', error: msg });
+          continue;
         }
 
         // Ensure public.profiles carries the exact role & display name (overrides trigger's student default)
@@ -152,7 +172,10 @@ Deno.serve(async (req: Request) => {
           is_active: true,
           updated_at: new Date().toISOString(),
         });
-        if (upsertErr) throw upsertErr;
+        if (upsertErr) {
+          console.error('[admin-create-users] profiles upsert failed:', normalizedEmail, upsertErr);
+          throw new Error(`Error saving profile (${normalizedEmail}): ${upsertErr.message}`);
+        }
 
         results.push({
           email: normalizedEmail,
@@ -161,12 +184,23 @@ Deno.serve(async (req: Request) => {
           status,
         });
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('[admin-create-users] item failed:', normalizedEmail, msg);
         results.push({
           email: normalizedEmail,
           status: 'error',
-          error: err instanceof Error ? err.message : String(err),
+          error: msg,
         });
       }
+    }
+
+    if (users.length === 1 && results[0]?.status === 'error') {
+      const errMsg = results[0].error || 'Failed to provision account.';
+      const statusCode = errMsg.includes('already exists') ? 409 : 400;
+      return new Response(JSON.stringify({ error: errMsg, results }), {
+        status: statusCode,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
     }
 
     return new Response(JSON.stringify({ results }), {

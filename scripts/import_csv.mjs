@@ -318,14 +318,17 @@ async function main() {
           is_active: true,
         });
 
-        // 3. Upsert faculty_profiles
+        // 3. Upsert faculty_profiles (never silently repoint an existing user_id)
         const { data: existingFac } = await supabase
           .from('faculty_profiles')
-          .select('id')
+          .select('id, user_id')
           .eq('faculty_id', facultyId)
           .maybeSingle();
 
         if (existingFac) {
+          if (existingFac.user_id && existingFac.user_id !== userId) {
+            throw new Error(`Refusing to overwrite user_id on faculty_profiles ${facultyId}`);
+          }
           await supabase.from('faculty_profiles').update({
             full_name: data.full_name,
             designation: data.designation || null,
@@ -333,7 +336,7 @@ async function main() {
             phone: data.phone || null,
             cabin: data.cabin || null,
             office_hours: data.office_hours || null,
-            user_id: userId,
+            user_id: existingFac.user_id || userId,
             is_active: true,
           }).eq('id', existingFac.id);
           stats.updated++;
@@ -361,7 +364,7 @@ async function main() {
           throw new Error('Missing required register_number or email');
         }
         const studentId = regNo || data.student_id || `STU_${idx + 1}`;
-        const email = data.email ? data.email.trim().toLowerCase() : `${regNo.toLowerCase()}@klu.ac.in`;
+        const email = data.email ? data.email.trim().toLowerCase() : `${regNo.toLowerCase()}@kare.ac.in`;
         const rawClassCode = (data.class_code || data.section || '').trim().toUpperCase();
         const classCode = rawClassCode || null;
         const section = (data.section || '').trim().toUpperCase() || classCode || null;

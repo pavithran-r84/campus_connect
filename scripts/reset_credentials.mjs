@@ -7,7 +7,7 @@
 //   1. Every account in output/credentials.csv has its exact password and
 //      email_confirm: true in Supabase Auth.
 //   2. Any student_profiles record with a register_number (e.g. 99240040112)
-//      missing an Auth account or password gets {reg}@klu.ac.in created/reset
+//      missing an Auth account or password gets {reg}@kare.ac.in created/reset
 //      with password = {reg} and user_id linked.
 //
 // Usage (Command Prompt):
@@ -199,7 +199,7 @@ async function main() {
     console.log('No output/credentials.csv found; skipping CSV sync.');
   }
 
-  // 2. Ensure unlinked student_profiles with register numbers have {reg}@klu.ac.in accounts
+  // 2. Ensure unlinked student_profiles with register numbers have {reg}@kare.ac.in accounts
   const { data: stuRows, error: stuErr } = await supabase
     .from('student_profiles')
     .select('id, user_id, register_number, student_id');
@@ -208,7 +208,7 @@ async function main() {
   for (const stu of stuRows || []) {
     const regNo = String(stu.register_number || stu.student_id || '').trim();
     if (!regNo || regNo.startsWith('STU_')) continue;
-    const stuEmail = `${regNo.toLowerCase()}@klu.ac.in`;
+    const stuEmail = `${regNo.toLowerCase()}@kare.ac.in`;
     const existing = authByEmail.get(stuEmail);
 
     try {

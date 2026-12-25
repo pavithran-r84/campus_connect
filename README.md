@@ -79,7 +79,7 @@ Run the following SQL migrations in `supabase/` sequentially (each is completely
 Users can be provisioned through the Supabase Dashboard, batch CSV/Excel import in the Admin UI (`/app/admin-directory`), or the Admin API.
 
 #### Student Authentication by Register Number
-- **Login Identifier:** Students can sign in using their Register Number directly or their full institutional email `{register_number}@klu.ac.in` (e.g., `99240040112@klu.ac.in`).
+- **Login Identifier:** Students can sign in using their Register Number directly or their full institutional email `{register_number}@kare.ac.in` (e.g., `99240040112@kare.ac.in`).
 - **Initial Password:** The initial password equals the student's register number (e.g. `99240040112`).
 - **Demo Note & Known Limitation:** For demonstration purposes, password change is not forced on first login; students retain their register number as the initial password. Existing demo account `student1@kare.ac.in` remains active as-is. In a production rollout, a forced password-reset flow on first login would be enforced.
 

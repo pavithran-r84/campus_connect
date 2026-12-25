@@ -367,19 +367,24 @@ async function main() {
           updated_at: new Date().toISOString(),
         });
 
-        // Upsert public.faculty_profiles
+        // Upsert public.faculty_profiles (match stably by faculty_id/alias/email; never overwrite an unrelated user_id)
         const { data: existingFp } = await supabase
           .from('faculty_profiles')
-          .select('id')
-          .or(`faculty_alias.eq.${alias},user_id.eq.${userRes.id},faculty_id.eq.${facultyId}`)
+          .select('id, user_id, email')
+          .or(`faculty_alias.eq.${alias},faculty_id.eq.${facultyId},email.ilike.${email}`)
           .maybeSingle();
 
         let facultyProfileId;
         if (existingFp) {
+          if (existingFp.user_id && existingFp.user_id !== userRes.id) {
+            throw new Error(
+              `Refusing to overwrite user_id on ${facultyId} (already linked to ${existingFp.user_id}, target is ${userRes.id})`
+            );
+          }
           facultyProfileId = existingFp.id;
           await supabase.from('faculty_profiles').update({
             faculty_id: facultyId,
-            user_id: userRes.id,
+            user_id: existingFp.user_id || userRes.id,
             faculty_alias: alias,
             full_name: displayName,
             email,
@@ -438,7 +443,7 @@ async function main() {
     }
   }
 
-  // Step 5: Demo Students (Email format: {register_number}@klu.ac.in, Initial password = register_number)
+  // Step 5: Demo Students (Email format: {register_number}@kare.ac.in, Initial password = register_number)
   console.log('Seeding demo students with register number login...');
   const demoStudents = [
     {
@@ -468,9 +473,9 @@ async function main() {
   ];
 
   for (const stu of demoStudents) {
-    const studentEmail = `${stu.registerNumber.toLowerCase()}@klu.ac.in`;
+    const studentEmail = `${stu.registerNumber.toLowerCase()}@kare.ac.in`;
     try {
-      // Match strictly on {register_number}@klu.ac.in so legacy @kare.ac.in demo accounts remain separate/as-is
+      // Match strictly on {register_number}@kare.ac.in so legacy student1..3@kare.ac.in demo accounts remain separate/as-is
       let userRes = null;
       if (authUsersByEmail.has(studentEmail)) {
         userRes = { id: authUsersByEmail.get(studentEmail).id, reused: true };

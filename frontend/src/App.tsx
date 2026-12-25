@@ -1,7 +1,7 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import * as XLSX from 'xlsx';
-import { api, ApiError, displayValue, RecordItem, recordsFrom, recordTitle, User } from './api';
+import { api, ApiError, displayValue, RecordItem, recordsFrom, recordTitle, resolveLoginEmail, User } from './api';
 import {
   calculateYearFromBatch,
   extractBatchFromClassCode,
@@ -139,12 +139,17 @@ function LoginPage({ onLogin, error }: {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    setBusy(true);
     setLocalError('');
+
+    const resolved = resolveLoginEmail(email);
+    if ('error' in resolved) {
+      setLocalError(resolved.error);
+      return;
+    }
+
+    setBusy(true);
     try {
-      const trimmed = email.trim();
-      const loginEmail = trimmed.includes('@') ? trimmed.toLowerCase() : `${trimmed.toLowerCase()}@klu.ac.in`;
-      await onLogin(loginEmail, password);
+      await onLogin(resolved.email, password);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
@@ -2602,6 +2607,7 @@ function AdminDirectoryPage() {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [createdCredentials, setCreatedCredentials] = useState<Array<{ email: string; password: string; role: string }>>([]);
+  const [bulkRowErrors, setBulkRowErrors] = useState<Array<{ email: string; error: string }>>([]);
 
   // Bulk import state
   const [bulkFile, setBulkFile] = useState<File | null>(null);
@@ -2683,7 +2689,7 @@ function AdminDirectoryPage() {
             norm[cleanKey] = String(v ?? '').trim();
           });
 
-          const aliasOrEmail = norm['alias_or_email'] || norm['alias'] || norm['faculty_alias'] || norm['email'] || norm['official_email'] || norm['faculty_id'] || '';
+          const aliasOrEmail = (norm['alias_or_email'] || norm['alias'] || norm['faculty_alias'] || norm['email'] || norm['official_email'] || norm['faculty_id'] || '').trim().toLowerCase();
           const displayName = norm['display_name'] || norm['name'] || norm['full_name'] || norm['faculty_name'] || norm['staff_name'] || '';
           const designation = norm['designation'] || norm['title'] || norm['role'] || 'Faculty';
           const cabin = norm['cabin'] || norm['office'] || norm['room'] || norm['cabin_number'] || '';
@@ -2755,7 +2761,7 @@ function AdminDirectoryPage() {
               is_graduated: graduated,
               year: yearNum,
               year_label: graduated ? 'Graduated' : (yearNum ? formatOrdinalYear(yearNum) : '—'),
-              email: `${regNo}@klu.ac.in`,
+              email: `${regNo.toLowerCase()}@kare.ac.in`,
             },
             errors,
             isValid: errors.length === 0,
@@ -2778,23 +2784,38 @@ function AdminDirectoryPage() {
     setImportBusy(true);
     setNotice('');
     setError('');
+    setBulkRowErrors([]);
 
     try {
       setCreatedCredentials([]);
-      if (tab === 'faculty') {
-        const res = await api.post<{ count: number; credentials?: Array<{ email: string; password: string; role: string }>; auth_warning?: string }>('/bulk-import/faculty', validRows);
-        setNotice(`Successfully imported ${res.count} faculty records.`);
-        if (res.credentials?.length) setCreatedCredentials(res.credentials);
+      const endpoint = tab === 'faculty' ? '/bulk-import/faculty' : '/bulk-import/students';
+      const res = await api.post<{
+        count: number;
+        reusedCount?: number;
+        credentials?: Array<{ email: string; password: string; role: string }>;
+        rowErrors?: Array<{ email: string; error: string }>;
+        auth_warning?: string;
+      }>(endpoint, validRows);
+
+      const rowErrors = res.rowErrors || [];
+      setBulkRowErrors(rowErrors);
+      if (res.credentials?.length) setCreatedCredentials(res.credentials);
+
+      if (res.count > 0 && rowErrors.length === 0 && !res.auth_warning) {
+        setNotice(
+          tab === 'faculty'
+            ? `Successfully imported ${res.count} faculty record(s).`
+            : `Successfully imported ${res.count} student record(s) (email: {reg}@kare.ac.in).`,
+        );
+        setPreviewRows([]);
+        setBulkFile(null);
+        setPanelMode('none');
+      } else if (res.count > 0) {
+        setNotice(`Imported ${res.count} record(s)${res.reusedCount ? ` (${res.reusedCount} reused existing Auth)` : ''}. ${rowErrors.length} row(s) had errors.`);
         if (res.auth_warning) setError(res.auth_warning);
       } else {
-        const res = await api.post<{ count: number; credentials?: Array<{ email: string; password: string; role: string }>; auth_warning?: string }>('/bulk-import/students', validRows);
-        setNotice(`Successfully imported ${res.count} student records (email: {reg}@klu.ac.in).`);
-        if (res.credentials?.length) setCreatedCredentials(res.credentials);
-        if (res.auth_warning) setError(res.auth_warning);
+        setError(res.auth_warning || 'No records were imported. Check the row errors below.');
       }
-      setPreviewRows([]);
-      setBulkFile(null);
-      setPanelMode('none');
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to commit import.');
@@ -2808,19 +2829,24 @@ function AdminDirectoryPage() {
     setSingleBusy(true);
     setNotice('');
     setError('');
+    setBulkRowErrors([]);
     setCreatedCredentials([]);
+    const normalizedAliasOrEmail = facAliasOrEmail.trim().toLowerCase();
     try {
       const res = await api.post<{ credentials?: Array<{ email: string; password: string; role: string }>; auth_warning?: string }>('/faculty', {
-        alias_or_email: facAliasOrEmail.trim(),
+        alias_or_email: normalizedAliasOrEmail,
         display_name: facName.trim(),
         designation: facDesignation.trim() || 'Faculty',
         cabin: facCabin.trim(),
         phone: facPhone.trim(),
         office_hours: facOfficeHours.trim(),
       });
-      setNotice(`Faculty record "${facName}" created successfully.`);
       if (res.credentials?.length) setCreatedCredentials(res.credentials);
-      if (res.auth_warning) setError(res.auth_warning);
+      if (res.auth_warning || !res.credentials?.length) {
+        setError(res.auth_warning || 'Auth login was not provisioned for this faculty record.');
+        return;
+      }
+      setNotice(`Faculty record "${facName.trim()}" and confirmed login provisioned.`);
       setFacAliasOrEmail(''); setFacName(''); setFacDesignation(''); setFacCabin(''); setFacPhone(''); setFacOfficeHours('');
       setPanelMode('none');
       await load();
@@ -2836,21 +2862,26 @@ function AdminDirectoryPage() {
     setSingleBusy(true);
     setNotice('');
     setError('');
+    setBulkRowErrors([]);
     setCreatedCredentials([]);
+    const normalizedRegNo = stuRegNo.trim();
     try {
       const normalizedClassCode = stuClassCode.trim().toUpperCase();
       const batch = extractBatchFromClassCode(normalizedClassCode);
       const graduated = batch ? isBatchGraduated(batch) : false;
       const calculatedYear = graduated ? null : (batch ? calculateYearFromBatch(batch) : (parseInt(stuYear, 10) || 1));
       const res = await api.post<{ credentials?: Array<{ email: string; password: string; role: string }>; auth_warning?: string }>('/students', {
-        register_number: stuRegNo.trim(),
+        register_number: normalizedRegNo,
         name: stuName.trim(),
         class_code: normalizedClassCode,
         year: calculatedYear ?? undefined,
       });
-      setNotice(`Student "${stuName}" (${stuRegNo.trim().toLowerCase()}@klu.ac.in) created successfully.`);
       if (res.credentials?.length) setCreatedCredentials(res.credentials);
-      if (res.auth_warning) setError(res.auth_warning);
+      if (res.auth_warning || !res.credentials?.length) {
+        setError(res.auth_warning || 'Auth login was not provisioned for this student record.');
+        return;
+      }
+      setNotice(`Student "${stuName.trim()}" (${normalizedRegNo.toLowerCase()}@kare.ac.in) created with confirmed login.`);
       setStuRegNo(''); setStuName(''); setStuClassCode(''); setStuYear('3');
       setPanelMode('none');
       await load();
@@ -2937,6 +2968,19 @@ function AdminDirectoryPage() {
 
       {notice && <div className="notice" role="status">{notice}</div>}
       {error && <div className="alert alert-error" role="alert">{error}</div>}
+      {bulkRowErrors.length > 0 && (
+        <section className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+            <strong>Per-Row Import Errors ({bulkRowErrors.length})</strong>
+            <button type="button" className="text-button" onClick={() => setBulkRowErrors([])}>Dismiss ✕</button>
+          </div>
+          <ul style={{ margin: 0, paddingLeft: 18 }}>
+            {bulkRowErrors.map((re, i) => (
+              <li key={`${re.email}-${i}`}><code>{re.email}</code>: {re.error}</li>
+            ))}
+          </ul>
+        </section>
+      )}
       {createdCredentials.length > 0 && (
         <section className="upload-panel" style={{ marginBottom: 20 }}>
           <div className="section-title-row">
@@ -3010,7 +3054,7 @@ function AdminDirectoryPage() {
             <p className="muted">
               {tab === 'faculty'
                 ? 'Expected columns: alias or email, display name, designation, cabin, phone, office hours.'
-                : 'Expected columns: register_number, name, class_code. Batch and current year are calculated from class_code (e.g. 24S01 = 2024 batch); emails default to {register_number}@klu.ac.in.'}
+                : 'Expected columns: register_number, name, class_code. Batch and current year are calculated from class_code (e.g. 24S01 = 2024 batch); emails default to {register_number}@kare.ac.in.'}
             </p>
           </div>
 
@@ -3141,6 +3185,7 @@ function AdminDirectoryPage() {
                   placeholder="e.g. faculty1 or faculty1@kare.ac.in"
                   value={facAliasOrEmail}
                   onChange={(e) => setFacAliasOrEmail(e.target.value)}
+                  onBlur={(e) => setFacAliasOrEmail(e.target.value.trim().toLowerCase())}
                 />
               </label>
               <label>
@@ -3229,8 +3274,8 @@ function AdminDirectoryPage() {
               </div>
               <div style={{ gridColumn: '1 / -1', background: 'var(--bg-secondary)', padding: '10px 14px', borderRadius: 6, fontSize: 13, border: '1px solid var(--border)' }}>
                 <b>Auto-Generated Credentials:</b>
-                <div style={{ marginTop: 4 }}>Email: <code>{stuRegNo ? `${stuRegNo.trim()}@klu.ac.in` : '—'}</code></div>
-                <div>Initial Password: <code>{stuRegNo ? stuRegNo.trim() : '—'}</code></div>
+                <div style={{ marginTop: 4 }}>Email: <code>{stuRegNo.trim() ? `${stuRegNo.trim().toLowerCase()}@kare.ac.in` : '—'}</code></div>
+                <div>Initial Password: <code>{stuRegNo.trim() ? stuRegNo.trim() : '—'}</code></div>
               </div>
               <div style={{ gridColumn: '1 / -1', marginTop: 10 }}>
                 <button className="button button-primary" disabled={singleBusy}>
@@ -3964,6 +4009,7 @@ function AdminPage() {
   const [section, setSection] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
 
   const load = useCallback(async () => {
@@ -3980,7 +4026,7 @@ function AdminPage() {
   useEffect(() => { void load(); }, [load]);
 
   const targetEmail = role === 'student' && studentId.trim()
-    ? `${studentId.trim().toLowerCase()}@klu.ac.in`
+    ? `${studentId.trim().toLowerCase()}@kare.ac.in`
     : email.trim().toLowerCase();
 
   const targetPassword = role === 'student' && !password.trim()
@@ -3991,6 +4037,7 @@ function AdminPage() {
     e.preventDefault();
     setBusy(true);
     setNotice('');
+    setError('');
     try {
       await api.post('/admin/create-user', {
         email: targetEmail,
@@ -3998,7 +4045,7 @@ function AdminPage() {
         role,
         display_name: name.trim(),
         register_number: role === 'student' ? studentId.trim() : undefined,
-        faculty_id: role === 'faculty' ? facultyId.trim() : undefined,
+        faculty_id: role === 'faculty' && facultyId.trim() ? facultyId.trim() : undefined,
         cabin: role === 'faculty' ? cabin.trim() : undefined,
         class_code: role === 'student' ? section.trim().toUpperCase() : undefined,
       });
@@ -4007,7 +4054,7 @@ function AdminPage() {
       setName(''); setEmail(''); setPassword(''); setFacultyId(''); setCabin(''); setStudentId(''); setSection('');
       await load();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Unable to create account.');
+      setError(err instanceof Error ? err.message : 'Unable to create account.');
     } finally {
       setBusy(false);
     }
@@ -4018,13 +4065,15 @@ function AdminPage() {
     const active = record.is_active !== true;
     if (!active && !window.confirm(`Deactivate ${recordTitle(record)}?`)) return;
     setBusy(true);
+    setNotice('');
+    setError('');
     try {
       await api.patch(`/users/${record.id}/active?active=${active}`, {});
       setNotice(`Account ${active ? 'activated' : 'deactivated'}.`);
       setSelectedUserIds((prev) => prev.filter((id) => id !== String(record.id)));
       await load();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Unable to update user.');
+      setError(err instanceof Error ? err.message : 'Unable to update user.');
     } finally {
       setBusy(false);
     }
@@ -4035,20 +4084,21 @@ function AdminPage() {
     if (!window.confirm(`Deactivate ${selectedUserIds.length} selected account(s)?`)) return;
     setBusy(true);
     setNotice('');
+    setError('');
     try {
       const res = await api.post<{ count: number }>('/users/bulk-deactivate', { user_ids: selectedUserIds });
       setNotice(`Deactivated ${res.count} selected account(s).`);
       setSelectedUserIds([]);
       await load();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Unable to deactivate selected accounts.');
+      setError(err instanceof Error ? err.message : 'Unable to deactivate selected accounts.');
     } finally {
       setBusy(false);
     }
   };
 
   const resetUserPassword = async (record: RecordItem) => {
-    const targetEmail = String(record.email || '').trim();
+    const targetEmail = String(record.email || '').trim().toLowerCase();
     if (!targetEmail) return;
     const customPassword = window.prompt(
       `Reset password for ${targetEmail}.\nEnter a new password (min 6 chars), or leave blank to auto-generate a secure temporary password:`,
@@ -4056,11 +4106,12 @@ function AdminPage() {
     );
     if (customPassword === null) return;
     if (customPassword && customPassword.length < 6) {
-      setNotice('Password must be at least 6 characters.');
+      setError('Password must be at least 6 characters.');
       return;
     }
     setBusy(true);
     setNotice('');
+    setError('');
     try {
       const res = await api.post<{ email: string; password: string }>('/admin/reset-password', {
         email: targetEmail,
@@ -4070,7 +4121,7 @@ function AdminPage() {
       });
       setNotice(`Password reset for ${res.email}. Temporary password: ${res.password}`);
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Unable to reset password.');
+      setError(err instanceof Error ? err.message : 'Unable to reset password.');
     } finally {
       setBusy(false);
     }
@@ -4161,6 +4212,7 @@ function AdminPage() {
       />
 
       {notice && <div className="notice" role="status">{notice}</div>}
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
 
       <form className="upload-panel" onSubmit={createUser}>
         <div>
@@ -4200,17 +4252,17 @@ function AdminPage() {
               </div>
               <div style={{ gridColumn: '1 / -1', background: 'var(--bg-secondary)', padding: '10px 14px', borderRadius: 6, fontSize: 13, border: '1px solid var(--border)' }}>
                 <b>Auto-Generated Student Login Details:</b>
-                <div style={{ marginTop: 4 }}>Login Email: <code>{studentId.trim() ? `${studentId.trim()}@klu.ac.in` : '—'}</code></div>
+                <div style={{ marginTop: 4 }}>Login Email: <code>{studentId.trim() ? `${studentId.trim().toLowerCase()}@kare.ac.in` : '—'}</code></div>
                 <div>Initial Password: <code>{studentId.trim() ? studentId.trim() : '—'}</code></div>
               </div>
             </>
           ) : (
             <>
-              <label>Email<input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+              <label>Email<input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} onBlur={(e) => setEmail(e.target.value.trim().toLowerCase())} /></label>
               <label>Temporary password (12+ characters)<input required minLength={12} type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
               {role === 'faculty' && (
                 <>
-                  <label>Existing Faculty ID<input required value={facultyId} onChange={(e) => setFacultyId(e.target.value)} placeholder="e.g. FAC_1 or faculty1" /></label>
+                  <label>Faculty ID (optional — blank creates a new ID)<input value={facultyId} onChange={(e) => setFacultyId(e.target.value)} onBlur={(e) => setFacultyId(e.target.value.trim())} placeholder="Optional, e.g. FAC_99 (leave blank for new)" /></label>
                   <label>Cabin Location<input value={cabin} onChange={(e) => setCabin(e.target.value)} placeholder="e.g. Tech Block 304" /></label>
                 </>
               )}

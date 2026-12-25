@@ -12,6 +12,7 @@ interface ProvisionUserInput {
   role: 'student' | 'faculty' | 'hod' | 'admin';
   display_name: string;
   register_number?: string;
+  reset_password?: boolean;
 }
 
 Deno.serve(async (req: Request) => {
@@ -32,12 +33,20 @@ Deno.serve(async (req: Request) => {
     }
 
     const authHeader = req.headers.get('Authorization') ?? '';
+    const jwt = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!jwt) {
+      return new Response(JSON.stringify({ error: 'Missing Bearer authentication token.' }), {
+        status: 401,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     const callerClient = createClient(supabaseUrl, anonKey, {
-      global: { headers: { Authorization: authHeader } },
+      global: { headers: { Authorization: `Bearer ${jwt}` } },
       auth: { autoRefreshToken: false, persistSession: false },
     });
 
-    const { data: { user: caller }, error: callerErr } = await callerClient.auth.getUser();
+    const { data: { user: caller }, error: callerErr } = await callerClient.auth.getUser(jwt);
     if (callerErr || !caller) {
       return new Response(JSON.stringify({ error: 'Authentication required.' }), {
         status: 401,
@@ -89,7 +98,7 @@ Deno.serve(async (req: Request) => {
       email: string;
       password?: string;
       user_id?: string;
-      status: 'created' | 'reused' | 'error';
+      status: 'created' | 'reused' | 'reset' | 'error';
       error?: string;
     }> = [];
 
@@ -106,7 +115,7 @@ Deno.serve(async (req: Request) => {
 
       try {
         let userId = authByEmail.get(normalizedEmail);
-        let status: 'created' | 'reused' = 'reused';
+        let status: 'created' | 'reused' | 'reset' = 'reused';
 
         if (!userId) {
           const { data: created, error: createErr } = await adminClient.auth.admin.createUser({
@@ -125,6 +134,13 @@ Deno.serve(async (req: Request) => {
           userId = created.user.id;
           authByEmail.set(normalizedEmail, userId);
           status = 'created';
+        } else if (item.reset_password) {
+          const { error: resetErr } = await adminClient.auth.admin.updateUserById(userId, {
+            password: rawPassword,
+            email_confirm: true,
+          });
+          if (resetErr) throw resetErr;
+          status = 'reset';
         }
 
         // Ensure public.profiles carries the exact role & display name (overrides trigger's student default)
@@ -140,7 +156,7 @@ Deno.serve(async (req: Request) => {
 
         results.push({
           email: normalizedEmail,
-          password: status === 'created' ? rawPassword : undefined,
+          password: status === 'created' || status === 'reset' ? rawPassword : undefined,
           user_id: userId,
           status,
         });

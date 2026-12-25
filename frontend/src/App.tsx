@@ -4047,6 +4047,35 @@ function AdminPage() {
     }
   };
 
+  const resetUserPassword = async (record: RecordItem) => {
+    const targetEmail = String(record.email || '').trim();
+    if (!targetEmail) return;
+    const customPassword = window.prompt(
+      `Reset password for ${targetEmail}.\nEnter a new password (min 6 chars), or leave blank to auto-generate a secure temporary password:`,
+      '',
+    );
+    if (customPassword === null) return;
+    if (customPassword && customPassword.length < 6) {
+      setNotice('Password must be at least 6 characters.');
+      return;
+    }
+    setBusy(true);
+    setNotice('');
+    try {
+      const res = await api.post<{ email: string; password: string }>('/admin/reset-password', {
+        email: targetEmail,
+        role: record.role,
+        display_name: record.display_name,
+        password: customPassword || undefined,
+      });
+      setNotice(`Password reset for ${res.email}. Temporary password: ${res.password}`);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to reset password.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const qLower = adminSearch.trim().toLowerCase();
   const matchesQuery = (fields: unknown[]) => {
     if (!qLower) return true;
@@ -4298,9 +4327,14 @@ function AdminPage() {
                       {u.is_active ? 'Active' : 'Inactive'}
                     </p>
                   </div>
-                  <button className="button button-outline" onClick={() => void toggleUser(u)}>
-                    {u.is_active ? 'Deactivate' : 'Activate'}
-                  </button>
+                  <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                    <button type="button" className="button button-outline" disabled={busy} onClick={() => void resetUserPassword(u)}>
+                      Reset password
+                    </button>
+                    <button type="button" className="button button-outline" disabled={busy} onClick={() => void toggleUser(u)}>
+                      {u.is_active ? 'Deactivate' : 'Activate'}
+                    </button>
+                  </div>
                 </article>
               );
             })}

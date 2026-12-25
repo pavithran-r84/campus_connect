@@ -169,13 +169,14 @@ interface AuthProvisionInput {
   role: UserRole;
   display_name: string;
   register_number?: string;
+  reset_password?: boolean;
 }
 
 interface AuthProvisionResult {
   email: string;
   password?: string;
   user_id?: string;
-  status: 'created' | 'reused' | 'error';
+  status: 'created' | 'reused' | 'reset' | 'error';
   error?: string;
 }
 
@@ -2229,6 +2230,43 @@ export const api = {
       if (error) throw new ApiError(error.message, 400);
 
       return { count: targetIds.length } as unknown as T;
+    }
+
+    // 16. Admin resets an existing user's Auth password via admin-create-users Edge Function
+    if (route === '/admin/reset-password') {
+      const user = await getCurrentUserProfile();
+      if (!user || user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
+
+      const payload = body as {
+        email: string;
+        role?: UserRole;
+        display_name?: string;
+        password?: string;
+      };
+      const targetEmail = String(payload.email || '').trim().toLowerCase();
+      if (!targetEmail) throw new ApiError('Account email is required', 400);
+
+      const nextPassword = payload.password && payload.password.length > 0
+        ? payload.password
+        : generateClientPassword();
+
+      const authRes = await provisionAuthUsersViaEdge([
+        {
+          email: targetEmail,
+          password: nextPassword,
+          role: payload.role || 'student',
+          display_name: String(payload.display_name || targetEmail.split('@')[0]).trim(),
+          reset_password: true,
+        },
+      ]);
+
+      if (authRes.warning) throw new ApiError(authRes.warning, 400);
+      const item = authRes.results[0];
+      if (!item || item.status === 'error') {
+        throw new ApiError(item?.error || 'Failed to reset account password.', 400);
+      }
+
+      return { email: targetEmail, password: nextPassword, status: item.status } as unknown as T;
     }
 
     throw new ApiError(`Endpoint POST ${path} not implemented`, 404);

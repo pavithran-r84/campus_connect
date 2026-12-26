@@ -1,0 +1,817 @@
+================================================================================
+CAMPUS CONNECT — ALL PAGE WORDINGS (EDITABLE TEXT REFERENCE)
+================================================================================
+HOW TO USE THIS FILE:
+1. Each line has the format:
+     [Tag / Line] = Current Wording
+2. Edit ONLY the wording to the right of " = " for any text you want changed.
+   Keep the [Tag / Line] prefix on the left so I can map every change cleanly
+   back to the exact component and line in the project.
+3. Placeholders like {firstName}, {count}, {email}, {batch}, {reg} show dynamic
+   values inserted by the app — keep or adjust them in place if needed.
+4. Once done, share this edited text file back and I will apply all changes.
+
+Source files referenced:
+- frontend/index.html
+- frontend/src/App.tsx
+- frontend/src/scheduleConfig.ts
+- frontend/src/batchUtils.ts
+================================================================================
+
+
+--------------------------------------------------------------------------------
+01. GLOBAL / HTML / ROLE LABELS / SCHEDULE
+--------------------------------------------------------------------------------
+[index.html L8 title] = Campus Connect
+[index.html L7 meta description] = Campus Connect — your college information, connected in one place. KARE CSE departmental information and services.
+[App.tsx L86 loading screen mark] = CC
+[App.tsx L86 loading screen text] = Connecting to Campus Connect…
+
+[App.tsx L18 role:student] = Student
+[App.tsx L18 role:faculty] = Faculty
+[App.tsx L18 role:hod] = Department Head
+[App.tsx L18 role:admin] = Administrator
+
+[scheduleConfig.ts L24-L28 days] = Day1 | Day2 | Day3 | Day4 | Day5
+[scheduleConfig.ts L49 period header format] = Period {period} ({start}-{end})
+[batchUtils.ts L106 ordinal year format] = 1st Year | 2nd Year | 3rd Year | 4th Year
+[batchUtils.ts L116 graduated label] = {batch} Batch · Graduated
+[batchUtils.ts L118 active batch label] = {batch} Batch · {year_label}
+
+
+--------------------------------------------------------------------------------
+02. LANDING PAGE (/)
+--------------------------------------------------------------------------------
+[Landing L102 brand mark] = CC
+[Landing L102 brand name line 1] = Campus
+[Landing L102 brand name line 2] = Connect
+[Landing L103 header button] = Sign in ↗
+[Landing L107 eyebrow] = KARE · COMPUTER SCIENCE & ENGINEERING
+[Landing L108 hero title line 1] = Your college information,
+[Landing L108 hero title italic line 2] = connected in one place.
+[Landing L109 hero subtitle] = Campus Connect helps CSE students find the right faculty contact, departmental service, official procedure, and document—without searching across scattered sources.
+[Landing L110 primary CTA button] = Sign in to Campus Connect →
+[Landing L112 feature bullet 1] = Find the Right Person
+[Landing L113 feature bullet 2] = Know Where and When
+[Landing L114 feature bullet 3] = Find Services and Procedures
+[Landing L115 feature bullet 4] = Access Forms and Documents
+[Landing L116 feature bullet 5] = Ask Campus Connect
+[Landing L121 hero card tagline] = LEARN · CONNECT · GROW
+[Landing L122 hero floating card mark] = CC
+[Landing L122 hero floating card title] = Campus community
+[Landing L122 hero floating card subtitle] = Coming together
+[Landing L126 footer left] = KARE · CSE
+[Landing L126 footer center] = Your college information, connected in one place.
+[Landing L126 footer right link] = Login →
+
+
+--------------------------------------------------------------------------------
+03. LOGIN PAGE (/login)
+--------------------------------------------------------------------------------
+[Login L165 brand mark] = CC
+[Login L165 brand name line 1] = Campus
+[Login L165 brand name line 2] = Connect
+[Login L166 left eyebrow] = YOUR CAMPUS, CONNECTED
+[Login L166 left headline line 1] = Good things
+[Login L166 left headline line 2] = happen
+[Login L166 left headline line 3] = together.
+[Login L166 left subtitle] = Sign in to find your people, discover campus resources, and stay in the know.
+[Login L167 left footer note] = A SHARED SPACE FOR ACADEMIC LIFE
+[Login L170 back link] = ← Back to home
+[Login L172 right eyebrow] = WELCOME BACK
+[Login L172 right title] = Sign in to your account
+[Login L172 right subtitle] = Use your campus account or student register number to continue.
+[Login L174 field label] = Email address or Register Number
+[Login L174 field placeholder] = e.g. 99240040112 or you@campus.edu
+[Login L175 field label] = Password
+[Login L175 field placeholder] = Enter your password
+[Login L176 submit button (idle)] = Sign in →
+[Login L176 submit button (busy)] = Signing in…
+[Login L177 bottom helper text] = Students can sign in using their register number (initial password is the register number).
+[Login L154 fallback error] = Unable to sign in.
+
+
+--------------------------------------------------------------------------------
+04. NAVIGATION SIDEBAR & WORKSPACE SHELL (All Roles)
+--------------------------------------------------------------------------------
+[Shell L290 brand mark] = CC
+[Shell L291 brand name line 1] = Campus
+[Shell L291 brand name line 2] = Connect
+[Shell L293 sidebar subtitle] = WORKSPACE
+[Shell L294 aria-label] = Main navigation
+
+[Nav Student L187] = Overview
+[Nav Student L188] = My faculty
+[Nav Student L189] = Faculty in-charges
+[Nav Student L190] = Faculty availability
+[Nav Student L191] = Documents
+[Nav Student L192] = Procedures
+[Nav Student L193] = Search
+[Nav Student L194] = Profile
+
+[Nav Faculty L199] = Overview
+[Nav Faculty L200] = My timetable
+[Nav Faculty L201] = Profile and responsibilities
+[Nav Faculty L202] = Availability
+[Nav Faculty L203] = Procedures
+[Nav Faculty L204] = Documents
+[Nav Faculty L205] = Search
+
+[Nav HOD L210] = Overview
+[Nav HOD L211] = Profile and own timetable
+[Nav HOD L212] = Overall view
+[Nav HOD L213] = Faculty in-charges
+[Nav HOD L214] = Availability
+[Nav HOD L215] = Procedures and documents management
+
+[Nav Admin L220] = Overview
+[Nav Admin L221] = Faculty and student data
+[Nav Admin L222] = Procedures and documents management
+[Nav Admin L223] = Timetable management
+[Nav Admin L224] = Management
+
+[Shell L312 sidebar help title] = Need assistance?
+[Shell L312 sidebar help subtitle] = Search CSE records
+[Shell L313 sidebar help aria-label] = Open assistant
+[Shell L316 topbar left text] = CAMPUS CONNECT • CSE DEPARTMENT
+[Shell L320 aria-label] = Close menu
+[Shell L324 aria-label] = Toggle navigation
+[Shell L325 breadcrumb prefix] = Campus Connect / {currentPageTitle}
+[Shell L333 notification button aria-label] = Availability notifications
+[Shell L339 notification list aria-label] = Notifications list
+[Shell L341 notification header] = FACULTY AVAILABILITY UPDATES
+[Shell L345 notification empty] = No recent faculty availability updates.
+[Shell L349 notification entry format] = {faculty_name} marked {status} for {day_name} Period {period_number}.
+[Shell L365 topbar action] = Sign out
+
+
+--------------------------------------------------------------------------------
+05. OVERVIEW PAGE (/app)
+--------------------------------------------------------------------------------
+[Overview L451 eyebrow] = KARE · COMPUTER SCIENCE & ENGINEERING
+[Overview L452 title] = Welcome, {firstName}.
+[Overview L453 description] = CSE Department centralized information, verified schedules, and official procedures.
+[Overview L458 search aria-label] = Search departmental information
+[Overview L459 search placeholder] = Search faculty, in-charges, procedures, or documents...
+[Overview L463 search button] = Search ⌕
+[Overview L468 banner eyebrow] = CAMPUS CONNECT · CSE
+[Overview L469 banner heading line 1] = Department information.
+[Overview L469 banner heading line 2] = All in one place.
+[Overview L470 banner subtitle] = Explore verified faculty profiles, departmental procedures, documents, and real-time availability.
+[Overview L471 banner button] = Ask Campus Connect →
+[Overview L484 metrics eyebrow] = DEPARTMENT OVERVIEW
+[Overview L485 metrics title] = Department strength & verified records
+[Overview L487 metrics pill] = LIVE DATA
+[Overview L441 error fallback] = Unable to load department counts.
+[Overview L491 error prefix] = Couldn't load department metrics: {error}
+[Overview L493 loading] = Loading department data…
+[Overview L496 metric 1 label] = Department staff
+[Overview L497 metric 2 label] = Enrolled students
+[Overview L498 metric 3 label] = Official procedures
+[Overview L499 metric 4 label] = Department documents
+
+[Overview Student Card 1 L508 title] = My class faculty
+[Overview Student Card 1 L508 subtitle] = View teachers, free periods, and availability
+[Overview Student Card 2 L509 title] = Batch coordinators & in-charges
+[Overview Student Card 2 L509 subtitle] = Find assigned faculty coordinators
+[Overview Student Card 3 L510 title] = Official procedures
+[Overview Student Card 3 L510 subtitle] = Step-by-step guidance for certificates & leaves
+
+[Overview Faculty Card 1 L515 title] = My weekly timetable
+[Overview Faculty Card 1 L515 subtitle] = Check scheduled classes and mark availability
+[Overview Faculty Card 2 L516 title] = My profile & cabin
+[Overview Faculty Card 2 L516 subtitle] = Update cabin, phone, and office hours
+[Overview Faculty Card 3 L517 title] = Download forms & documents
+[Overview Faculty Card 3 L517 subtitle] = Access official departmental documents
+
+[Overview HOD/Admin Card 1 L522 title] = Staff & students view
+[Overview HOD/Admin Card 1 L522 subtitle] = Breakdown by designation and academic year
+[Overview HOD/Admin Card 2 L523 title] = Faculty in-charges
+[Overview HOD/Admin Card 2 L523 subtitle] = Assign batch coordinators & custom roles
+[Overview HOD/Admin Card 3 L524 title] = Manage procedures & documents
+[Overview HOD/Admin Card 3 L524 subtitle] = Add, update, or publish official records
+
+
+--------------------------------------------------------------------------------
+06. STUDENT — MY FACULTY (/app/my-faculty)
+--------------------------------------------------------------------------------
+[MyFaculty L617 eyebrow] = STUDENT ACADEMICS
+[MyFaculty L618 title] = My Faculty
+[MyFaculty L619 description] = Faculty who teach your class, their handling subjects, cabin locations, and official contact details.
+[MyFaculty L625 class label prefix] = Class {class_code} · {batch} Batch · {year_label} ({academic_year})
+[MyFaculty L634 right pill] = Published Timetable
+[MyFaculty L638 no class notice] = Your student profile does not have an assigned class code. Please contact your department advisor to link your class.
+[MyFaculty L643 loading] = Loading faculty for your class…
+[MyFaculty L649 empty title] = No faculty assigned to your class yet
+[MyFaculty L650 empty message] = Once the published timetable for your class is uploaded by the department, your teachers and handling subjects will appear here.
+[MyFaculty L658 hod badge] = Department Head
+[MyFaculty L663 field label] = Subject taught
+[MyFaculty L667 field label] = Cabin / Office
+[MyFaculty L671 field label] = Official Email
+[MyFaculty L675 field label] = Official Phone
+[MyFaculty L679 field label] = Office Hours
+
+
+--------------------------------------------------------------------------------
+07. STUDENT — FACULTY AVAILABILITY (/app/faculty-availability)
+--------------------------------------------------------------------------------
+[FacAvailStudent L740 eyebrow] = STUDENT ACADEMICS
+[FacAvailStudent L741 title] = Faculty Availability
+[FacAvailStudent L742 description] = View cabin locations, contact details, free period availability for all CSE faculty, and HOD cabin availability.
+[FacAvailStudent L743 refresh button] = Refresh ↻
+[FacAvailStudent L749 search aria-label] = Filter faculty availability
+[FacAvailStudent L750 search placeholder] = Search by faculty name, cabin, status (e.g. In cabin, Open), or day...
+[FacAvailStudent L756 clear button] = Clear ✕
+[FacAvailStudent L762 loading] = Loading faculty availability…
+[FacAvailStudent L768 empty title (search)] = No matching faculty found
+[FacAvailStudent L768 empty title (no data)] = No faculty records available
+[FacAvailStudent L769 empty msg (search)] = No faculty matched “{search}”.
+[FacAvailStudent L769 empty msg (no data)] = Faculty directory and availability updates will appear here.
+[FacAvailStudent L784 hod badge] = Head of Department
+[FacAvailStudent L786 non-hod fallback badge] = Faculty
+[FacAvailStudent L792 field label] = Cabin / Office
+[FacAvailStudent L796 field label] = Official Email
+[FacAvailStudent L800 field label] = Official Phone
+[FacAvailStudent L804 field label] = Office Hours
+[FacAvailStudent L813 hod status label] = Cabin Status
+[FacAvailStudent L816 hod status true] = In cabin
+[FacAvailStudent L816 hod status false] = Not available in cabin
+[FacAvailStudent L821 hod note prefix] = Note: {hod_cabin_note}
+
+
+--------------------------------------------------------------------------------
+08. STUDENT — FACULTY IN-CHARGES (/app/in-charges)
+--------------------------------------------------------------------------------
+[InCharges L904 eyebrow] = DEPARTMENT LEADERSHIP
+[InCharges L905 title] = Faculty In-Charges
+[InCharges L906 description] = Assigned admission batch coordinators and departmental cell in-charges, with cabin locations and official contact info.
+[InCharges L912 section 1 eyebrow] = BATCH COORDINATORS
+[InCharges L913 section 1 heading] = Admission Batch In-Charges ({academic_year})
+[InCharges L915 section 1 pill] = OFFICIAL
+[InCharges L919 loading] = Loading coordinators…
+[InCharges L923 empty title] = No batch coordinators assigned
+[InCharges L923 empty message] = The department head will assign coordinators for each active batch.
+[InCharges L929 card badge] = {batch} Batch · {year_label}
+[InCharges L881 field label] = Cabin / Office
+[InCharges L885 field label] = Official Email
+[InCharges L889 field label] = Official Phone
+[InCharges L893 field label] = Office Hours
+[InCharges L938 section 2 eyebrow] = DEPARTMENT ROLES & CELLS
+[InCharges L939 section 2 heading] = Other Faculty In-Charges
+[InCharges L943 fallback scope pill] = Department-Wide
+[InCharges L944 section 2 empty] = No additional cell in-charges currently recorded.
+
+
+--------------------------------------------------------------------------------
+09. SHARED — OFFICIAL PROCEDURES (/app/procedures)
+--------------------------------------------------------------------------------
+[Procedures L981 eyebrow] = STUDENT & FACULTY SERVICES
+[Procedures L982 title] = Official Procedures
+[Procedures L983 description] = Step-by-step guidance, who to approach, and required documents for common departmental processes.
+[Procedures L987 loading] = Loading procedures…
+[Procedures L993 empty title] = No procedures listed yet
+[Procedures L994 empty message] = Verified procedures (bonafide certificate, leave permission, hall ticket reprint, od permission) will appear here.
+[Procedures L1014 steps heading] = Step-by-step instructions
+[Procedures L1023 field label] = Who to approach
+[Procedures L1024 fallback office] = Department Office
+[Procedures L1024 fallback cabin] = Cabin not recorded
+[Procedures L1030 docs heading] = REQUIRED DOCUMENTS
+
+
+--------------------------------------------------------------------------------
+10. SHARED — DOCUMENTS & FORMS (/app/documents)
+--------------------------------------------------------------------------------
+[Documents L1078 eyebrow] = OFFICIAL CSE LIBRARY
+[Documents L1079 title] = Documents & Forms
+[Documents L1080 description] = Published academic calendar, regulations, syllabus, and downloadable blank forms.
+[Documents L1083 HOD/Admin action] = Manage Library ↗
+[Documents L1067 download notice] = Preparing download…
+[Documents L1071 download error] = Download failed.
+[Documents L1091 loading] = Loading documents…
+[Documents L1097 empty title] = No official documents yet
+[Documents L1098 empty message] = When verified departmental documents and forms are uploaded, they will be available here.
+[Documents L1110 download button] = Download ↓
+
+
+--------------------------------------------------------------------------------
+11. FACULTY / HOD — MY TIMETABLE (/app/timetable & embedded on HOD Profile)
+--------------------------------------------------------------------------------
+[Timetable L1195 eyebrow] = FACULTY WORKSPACE
+[Timetable L1196 title] = My Timetable
+[Timetable L1197 description] = Weekly schedule of your published classes and free periods. Click any free period to mark your reported availability.
+[Timetable L1201 embedded eyebrow] = WEEKLY SCHEDULE
+[Timetable L1202 embedded title] = Published Weekly Timetable
+[Timetable L1203 embedded subtitle] = Weekly schedule of your published classes and free periods.
+[Timetable L1210 loading] = Loading your published timetable…
+[Timetable L1216 unlinked title] = Account not linked to faculty profile
+[Timetable L1217 unlinked message] = Your login email does not match a verified faculty profile in the department database. Contact the administrator.
+[Timetable L1222 fallback role] = Faculty
+[Timetable L1223 cabin label] = Cabin: {cabin}
+[Timetable L1223 fallback cabin] = Not recorded
+[Timetable L1243 classes label] = Classes taught ({count}):
+[Timetable L1258 form eyebrow] = UPDATE AVAILABILITY
+[Timetable L1259 form title] = {day_name} · Period {period} ({time})
+[Timetable L1261 form close] = Cancel ✕
+[Timetable L1266 field label] = Reported Status
+[Timetable L1268 option Open] = Open (Available)
+[Timetable L1269 option Busy] = Busy
+[Timetable L1274 field label] = Frequency
+[Timetable L1276 option today] = Today only
+[Timetable L1277 option recurring] = Recurring weekly slot
+[Timetable L1282 field label] = Optional Note (e.g., "Available in cabin", "On lab duty")
+[Timetable L1284 field placeholder] = e.g. In cabin for student queries
+[Timetable L1293 submit (idle)] = Save availability
+[Timetable L1293 submit (busy)] = Saving…
+[Timetable L1178 notice success] = Reported availability for {day_name} Period {period} updated.
+[Timetable L1183 notice error] = Unable to update availability.
+[Timetable L1303 table header col 1] = Day
+[Timetable L1306 table header period] = Period {period}
+[Timetable L1325 room text] = Room {room}
+[Timetable L1336 free cell tooltip] = Click to update availability
+[Timetable L1338 free cell label] = FREE PERIOD
+
+
+--------------------------------------------------------------------------------
+12. FACULTY — FREE PERIOD AVAILABILITY (/app/availability)
+--------------------------------------------------------------------------------
+[FacAvail L1868 eyebrow] = FACULTY WORKSPACE
+[FacAvail L1869 title] = Free Period Availability
+[FacAvail L1870 description] = Report your availability for each free period from your published timetable. Classes are protected and cannot be modified.
+[FacAvail L1876 loading] = Loading your published schedule…
+[FacAvail L1882 unlinked title] = Account not linked to faculty profile
+[FacAvail L1883 unlinked message] = Your login email does not match a verified faculty profile in the department database. Contact the administrator.
+[FacAvail L1889 cabin label] = Cabin: {cabin}
+[FacAvail L1890 section heading] = Free Periods This Week
+[FacAvail L1898 form eyebrow] = UPDATE FREE PERIOD
+[FacAvail L1899 form title] = {day_name} · Period {period} ({time})
+[FacAvail L1901 form close] = Cancel ✕
+[FacAvail L1906 field label] = Reported Status
+[FacAvail L1908 option Open] = Open (Available for students / mentoring)
+[FacAvail L1909 option Busy] = Busy (Research / Grading / Review)
+[FacAvail L1914 field label] = Frequency
+[FacAvail L1916 option today] = Today only
+[FacAvail L1917 option recurring] = Recurring weekly slot
+[FacAvail L1922 field label] = Optional Note (e.g. "Free on paper but busy with project review")
+[FacAvail L1924 field placeholder] = e.g. In cabin for project guidance
+[FacAvail L1933 submit (idle)] = Save period availability
+[FacAvail L1933 submit (busy)] = Saving…
+[FacAvail L1845 notice success] = Availability updated for {day_name} Period {period}.
+[FacAvail L1850 notice error] = Unable to save availability.
+[FacAvail L1945 day empty count] = No free periods
+[FacAvail L1945 day slot count] = {count} free period | {count} free periods
+[FacAvail L1950 day no slots msg] = All 8 periods scheduled with classes.
+[FacAvail L1971 card period title] = Period {period}
+[FacAvail L1993 card button] = Update Availability ↗
+
+
+--------------------------------------------------------------------------------
+13. FACULTY & HOD — PROFILE & RESPONSIBILITIES (/app/profile)
+--------------------------------------------------------------------------------
+[FacProfile L1581 loading] = Loading profile…
+[FacProfile L1586 eyebrow] = FACULTY DETAILS
+[FacProfile L1587 title] = Profile & Responsibilities
+[FacProfile L1588 description] = Maintain your contact information, office hours, and review your assigned department responsibilities.
+[FacProfile L1572 notice success] = Profile updated successfully.
+[FacProfile L1575 notice error] = Unable to update profile.
+[FacProfile L1595 section 1 heading] = Official Information
+[FacProfile L1597 label] = Full name
+[FacProfile L1598 label] = Designation
+[FacProfile L1599 label] = Official email
+[FacProfile L1600 label] = Faculty ID
+[FacProfile L1603 section 2 heading] = Update Contact & Hours
+[FacProfile L1606 field label] = Cabin / Office
+[FacProfile L1607 placeholder] = e.g. Tech Block 304
+[FacProfile L1610 field label] = Official Phone
+[FacProfile L1611 placeholder] = e.g. +91 9876543210
+[FacProfile L1614 field label] = Office Hours
+[FacProfile L1615 placeholder] = e.g. Mon & Wed 2:00 PM - 4:00 PM
+[FacProfile L1618 field label] = Profile Summary / Bio
+[FacProfile L1619 placeholder] = Brief academic background
+[FacProfile L1622 submit (idle)] = Save profile changes
+[FacProfile L1622 submit (busy)] = Saving changes…
+[FacProfile L1628 section 3 heading] = Assigned Department Responsibilities
+[FacProfile L1630 section 3 empty] = No specific administrative responsibilities are currently assigned to your profile.
+[FacProfile L1638 fallback responsibility title] = Department responsibility
+
+
+--------------------------------------------------------------------------------
+14. STUDENT — MY PROFILE (/app/profile) & CHANGE PASSWORD
+--------------------------------------------------------------------------------
+[StuProfile L1484 loading] = Loading your profile…
+[StuProfile L1495 eyebrow] = STUDENT ACCOUNT
+[StuProfile L1496 title] = My Profile
+[StuProfile L1497 description] = View your registered academic details and update your account password.
+[StuProfile L1502 section heading] = Student Information
+[StuProfile L1504 label] = Full name
+[StuProfile L1505 label] = Institutional email
+[StuProfile L1506 label] = Register number
+[StuProfile L1507 label] = Class code
+[StuProfile L1508 label] = Batch & year
+[StuProfile L1510 label] = Password status
+[StuProfile L1512 password status changed] = Changed by user on {date}
+[StuProfile L1512 password status initial] = Initial / set by admin
+
+[ChangePwd L1413 heading] = Change Password
+[ChangePwd L1415 subtitle] = Update your login password. Requires your current password for verification.
+[ChangePwd L1423 label 1] = Current password
+[ChangePwd L1430 placeholder 1] = Enter current password
+[ChangePwd L1434 label 2] = New password (min 6 characters)
+[ChangePwd L1442 placeholder 2] = Enter new password
+[ChangePwd L1446 label 3] = Confirm new password
+[ChangePwd L1454 placeholder 3] = Re-enter new password
+[ChangePwd L1458 submit (idle)] = Update password
+[ChangePwd L1458 submit (busy)] = Updating password…
+[ChangePwd L1377 error] = Current password is required.
+[ChangePwd L1381 error] = New password must be at least 6 characters.
+[ChangePwd L1385 error] = New password and confirmation do not match.
+[ChangePwd L1399 notice success] = Password changed successfully. Use your new password next time you sign in.
+[ChangePwd L1405 error fallback] = Unable to change password.
+
+
+--------------------------------------------------------------------------------
+15. HOD — AVAILABILITY (/app/availability)
+--------------------------------------------------------------------------------
+[HodAvail L1733 eyebrow] = DEPARTMENT LEADERSHIP
+[HodAvail L1734 title] = Head of Department Availability
+[HodAvail L1735 description] = Set and report whether you are currently in cabin for departmental consultations, meetings, and student inquiries.
+[HodAvail L1742 loading] = Loading current availability status…
+[HodAvail L1746 card heading] = Current Reported Status
+[HodAvail L1752 updated badge] = Updated: {time}
+[HodAvail L1752 default badge] = Default status
+[HodAvail L1763 form eyebrow] = UPDATE HOD STATUS
+[HodAvail L1764 form title] = Set Your Cabin Availability
+[HodAvail L1767 field label] = Reported Status
+[HodAvail L1769 option 1] = In cabin
+[HodAvail L1770 option 2] = Not in cabin
+[HodAvail L1775 field label] = Optional Note / Directive
+[HodAvail L1779 field placeholder] = e.g. Available in Cabin 201 until 3:30 PM, or In Academic Council Meeting
+[HodAvail L1786 submit (idle)] = Publish HOD Availability
+[HodAvail L1786 submit (busy)] = Updating…
+[HodAvail L1717 notice success] = HOD availability status updated successfully.
+[HodAvail L1720 error fallback] = Unable to update availability.
+
+
+--------------------------------------------------------------------------------
+16. HOD — OVERALL VIEW / STAFF & STUDENTS (/app/staff-students)
+--------------------------------------------------------------------------------
+[HodOverview L2031 loading] = Loading department demographics…
+[HodOverview L2032 error] = Could not load staff and student records.
+[HodOverview L2037 eyebrow] = HEAD OF DEPARTMENT OVERVIEW
+[HodOverview L2038 title] = Department Strength: Staff & Students
+[HodOverview L2039 description] = Comprehensive active count of department personnel and student enrollment.
+[HodOverview L2046 metric 1] = Total Teaching Staff
+[HodOverview L2051 metric 2] = Total Enrolled Students
+[HodOverview L2057 card 1 title] = Staff by Designation
+[HodOverview L2062 card 1 count unit] = faculty
+[HodOverview L2069 card 2 title] = Students by Academic Year ({academic_year})
+[HodOverview L2071-L2074 card 2 rows] = 1st Year | 2nd Year | 3rd Year | 4th Year
+[HodOverview L2071-L2074 card 2 unit] = students
+[HodOverview L2079 card 3 title] = Admission Batch Breakdown
+[HodOverview L2082 card 3 unit] = students
+[HodOverview L2090 card 4 title] = Class & Section Breakdown
+[HodOverview L2093 card 4 unit] = students
+
+
+--------------------------------------------------------------------------------
+17. HOD — FACULTY IN-CHARGES (/app/year-in-charges)
+--------------------------------------------------------------------------------
+[HodInCharges L2330 eyebrow] = DEPARTMENT ADMINISTRATION
+[HodInCharges L2331 title] = Faculty In-Charges
+[HodInCharges L2332 description] = Assign admission batch coordinators (derived from active class codes) and custom departmental in-charge roles.
+[HodInCharges L2341 top button (open)] = ✕ Close Form
+[HodInCharges L2341 top button (closed)] = + Create Named In-Charge Role
+[HodInCharges L2354 create form eyebrow] = NEW ACADEMIC IN-CHARGE ROLE
+[HodInCharges L2355 create form title] = Create Custom Department Role
+[HodInCharges L2357 create form close] = Cancel ✕
+[HodInCharges L2362 field 1 label] = Role Title (e.g. Non-CGPA Overall Coordinator, Non-CGPA Group 3 Coordinator) *
+[HodInCharges L2367 field 1 placeholder] = e.g. Non-CGPA Overall Coordinator
+[HodInCharges L2372 field 2 label] = Admission Batch Scope (Optional)
+[HodInCharges L2374 field 2 default option] = General / All Batches
+[HodInCharges L2384 field 3 label] = Initial Assigned Faculty (Optional)
+[HodInCharges L2386 field 3 default option] = Leave unassigned for now
+[HodInCharges L2396 field 4 label] = Description / Scope of Responsibility
+[HodInCharges L2401 field 4 placeholder] = e.g. Oversees non-CGPA course registration, credit validation, and student progress.
+[HodInCharges L2407 create submit (idle)] = Create In-Charge Role
+[HodInCharges L2407 create submit (busy)] = Creating…
+[HodInCharges L2413 loading] = Loading in-charge roles…
+
+[HodInCharges L2420 section 1 eyebrow] = FACULTY IN-CHARGES · BATCH COORDINATORS
+[HodInCharges L2421 section 1 heading] = Faculty In-Charges ({academic_year})
+[HodInCharges L2428 section 1 empty title] = No admission batches detected
+[HodInCharges L2429 section 1 empty msg] = Upload a timetable or student records with class codes (e.g. 24S01, 25S09) to assign batch coordinators.
+[HodInCharges L2440 card badge] = Batch · {batch} ({year_label})
+[HodInCharges L2443 unassigned label] = Unassigned
+[HodInCharges L2445 fallback role title] = {batch} Batch Coordinator ({year_label})
+[HodInCharges L2449 label] = Cabin
+[HodInCharges L2450 label] = Email
+[HodInCharges L2451 label] = Office hours
+[HodInCharges L2474 card button] = Assign ↗ | Change ↗ | Close ✕
+[HodInCharges L2480 remove button tooltip] = Remove coordinator
+
+[HodInCharges L2500 section 2 eyebrow] = FACULTY IN-CHARGES · DEPARTMENT ROLES
+[HodInCharges L2501 section 2 heading] = Departmental Faculty In-Charges
+[HodInCharges L2503 section 2 subtitle] = Specialized academic coordinators (e.g. Non-CGPA Overall Coordinator, Non-CGPA Group 3 Coordinator).
+[HodInCharges L2510 section 2 empty] = No custom academic in-charge roles created yet.
+[HodInCharges L2516 section 2 empty btn] = + Create First Custom Role
+[HodInCharges L2527 scope fallback] = Department-Wide
+[HodInCharges L2535 label] = Assigned Faculty
+[HodInCharges L2536 label] = Cabin
+[HodInCharges L2537 label] = Email
+[HodInCharges L2538 label] = Office hours
+[HodInCharges L2542 fallback description] = Assigned in-charge responsibility
+[HodInCharges L2566 remove tooltip] = Remove assigned faculty
+[HodInCharges L2575 delete tooltip] = Delete this role
+
+[HodInCharges L2278 assign panel eyebrow] = ASSIGN / REASSIGN FACULTY
+[HodInCharges L2279 assign panel close] = Cancel ✕
+[HodInCharges L2284 assign panel current] = Current: {faculty_name}
+[HodInCharges L2286 assign panel hint] = Reassigning logs a history entry automatically.
+[HodInCharges L2292 assign panel label] = Select Faculty Member *
+[HodInCharges L2299 assign panel option] = Choose active faculty...
+[HodInCharges L2310 assign panel submit] = Confirm Assignment | Saving…
+[HodInCharges L2320 assign panel remove btn] = Remove
+
+[HodInCharges L2593 history eyebrow] = AUDIT TRAIL (EXCLUSIVE TO HOD)
+[HodInCharges L2594 history title] = Role Reassignment History
+[HodInCharges L2596 history subtitle] = Chronological log of role transitions between faculty members. Visible only to department leadership; never visible to students or faculty.
+[HodInCharges L2602 history empty] = No role reassignments recorded yet. When a role is reassigned from one faculty member to another, history is automatically logged here.
+[HodInCharges L2609-L2613 history headers] = Date & Time | In-Charge Role | Previous Faculty | New Faculty | Changed By
+
+[HodInCharges L2188 notice create] = Created academic in-charge role: "{name}".
+[HodInCharges L2221 notice assign] = Assigned faculty to "{name}".
+[HodInCharges L2234 confirm remove] = Are you sure you want to remove the assigned faculty from "{name}"?
+[HodInCharges L2240 notice remove] = Removed faculty assignment from "{name}".
+[HodInCharges L2254 confirm delete] = Are you sure you want to delete the role "{name}"?
+[HodInCharges L2260 notice delete] = Deactivated in-charge role: "{name}".
+
+
+--------------------------------------------------------------------------------
+18. HOD & ADMIN — PROCEDURES & DOCUMENTS MANAGEMENT (/app/manage-resources)
+--------------------------------------------------------------------------------
+[ManageRes L2761 eyebrow] = RESOURCE MANAGEMENT
+[ManageRes L2762 title] = Procedures & Documents Management
+[ManageRes L2763 description] = Publish, update, or archive official departmental procedures and documents.
+[ManageRes L2773 tab 1] = Manage Procedures ({count})
+[ManageRes L2779 tab 2] = Manage Documents ({count})
+
+[ManageRes L2787 proc eyebrow] = DEPARTMENT PROCEDURES
+[ManageRes L2788 proc title] = Official Procedures
+[ManageRes L2791 proc toggle btn] = + Add Procedure | Cancel
+[ManageRes L2799 proc label 1] = Procedure Title
+[ManageRes L2800 proc placeholder 1] = e.g. Bonafide Certificate Application
+[ManageRes L2803 proc label 2] = Category
+[ManageRes L2805-L2809 proc options] = Certificate | Permission / OD | Leave Request | Examination | General
+[ManageRes L2813 proc label 3] = Description
+[ManageRes L2814 proc placeholder 3] = Brief summary of what this procedure handles
+[ManageRes L2817 proc label 4] = Steps (One per line)
+[ManageRes L2818 proc placeholder 4] = Step 1: Download form / Step 2: Sign from advisor / Step 3: Submit to office
+[ManageRes L2821 proc label 5] = Required Documents (comma separated)
+[ManageRes L2822 proc placeholder 5] = ID Card, Fee Receipt, Application Form
+[ManageRes L2825 proc label 6] = Who to approach (Faculty in charge)
+[ManageRes L2827 proc default option] = Department Office (Default)
+[ManageRes L2837 proc submit] = Publish Procedure | Saving…
+[ManageRes L2851 proc row action] = Archive
+[ManageRes L2701 notice] = Procedure created successfully.
+[ManageRes L2737 confirm] = Archive this procedure?
+[ManageRes L2740 notice] = Procedure archived.
+
+[ManageRes L2863 doc eyebrow] = DOCUMENT REPOSITORY
+[ManageRes L2864 doc title] = Official CSE Library
+[ManageRes L2867 doc toggle btn] = + Upload Document | Cancel
+[ManageRes L2875 doc label 1] = Document Title
+[ManageRes L2876 doc placeholder 1] = e.g. Academic Calendar 2026-27
+[ManageRes L2879 doc label 2] = Category
+[ManageRes L2881-L2885 doc options] = Regulations | Syllabus | Academic Calendar | Official Form | General
+[ManageRes L2889 doc label 3] = Description
+[ManageRes L2890 doc placeholder 3] = Official purpose of this document
+[ManageRes L2893 doc label 4] = Choose PDF Document
+[ManageRes L2898 doc submit] = Upload & Publish | Uploading…
+[ManageRes L2912 doc row download] = Download ↓
+[ManageRes L2915 doc row archive] = Archive
+[ManageRes L2725 notice] = Document uploaded successfully.
+[ManageRes L2748 confirm] = Archive this document?
+[ManageRes L2751 notice] = Document archived.
+
+
+--------------------------------------------------------------------------------
+19. ADMIN — FACULTY & STUDENT DATA (/app/admin-directory)
+--------------------------------------------------------------------------------
+[AdminDir L3391 eyebrow] = ADMINISTRATION DIRECTORY
+[AdminDir L3392 title] = Faculty & Student Data
+[AdminDir L3393 description] = Manage official departmental faculty directories, student register numbers, cabin assignments, and bulk academic uploads.
+[AdminDir L3400 btn bulk] = Upload CSV/Excel | ✕ Close Import
+[AdminDir L3406 btn single] = + Add Single Record | ✕ Close Form
+
+[AdminDir L3417 skipped panel title] = Skipped / Already-Existing & Row Errors ({count})
+[AdminDir L3418/L3451 dismiss btn] = Dismiss ✕
+[AdminDir L3431 creds eyebrow] = PROVISIONED LOGIN CREDENTIALS
+[AdminDir L3432 creds title] = New Confirmed Auth Accounts ({count})
+[AdminDir L3449 creds download] = Download CSV ↓
+[AdminDir L3458-L3460 creds table headers] = Email | Role | Initial Password
+
+[AdminDir L3483 tab 1] = Faculty Directory ({count})
+[AdminDir L3489 tab 2] = Student Directory ({count})
+[AdminDir L3497 search aria-label] = Search faculty and student directory
+[AdminDir L3498 search placeholder] = Search by name, email, register number, faculty ID, or class code...
+[AdminDir L3504 clear btn] = Clear ✕
+
+[AdminDir L3513 bulk eyebrow] = BULK SPREADSHEET IMPORT
+[AdminDir L3514 bulk title] = Upload {Faculty|Student} Data (.csv or .xlsx)
+[AdminDir L3516 bulk faculty hint] = Expected columns: faculty_id, alias_or_email, display_name, designation, cabin, phone, office_hours (initial password = faculty_id, min 6 chars).
+[AdminDir L3518 bulk student hint] = Expected columns: register_number, name, class_code. Batch and current year are calculated from class_code (e.g. 24S01 = 2024 batch); emails default to {register_number}@kare.ac.in and initial password equals register_number.
+[AdminDir L3523 bulk file label] = Choose CSV or Excel Spreadsheet (.csv, .xlsx)
+[AdminDir L3532 selected file] = Selected file: {name} ({kb} KB)
+[AdminDir L3540 preview summary] = Preview: {total} total rows ({valid} valid, {errors} with errors)
+[AdminDir L3547 commit button] = Commit {validCount} Valid Row(s) | Importing…
+[AdminDir L3554 validation box heading] = Per-Row Validation Issues ({count} row(s)):
+[AdminDir L3574-L3580 faculty preview headers] = Row | Status | Faculty ID | Alias / Email | Display Name | Designation | Cabin | Phone | Office Hours
+[AdminDir L3584-L3588 student preview headers] = Row | Status | Register Number | Name | Auto Email | Class Code | Batch & Calculated Year
+[AdminDir L3599 status ready] = ✓ Ready
+[AdminDir L3601 status error] = ✗ Error
+
+[AdminDir L3637 single eyebrow] = SINGLE RECORD ADDITION
+[AdminDir L3638 single title] = Add Single {Staff / Authorized Account | Student}
+[AdminDir L3639 single subtitle] = Automatically generates confirmed @kare.ac.in login credentials.
+[AdminDir L3645 role label] = Account Role *
+[AdminDir L3647-L3649 role options] = Faculty | HOD / Department Head | Administrator
+[AdminDir L3654 faculty_id label] = Faculty ID (min 6 chars, also initial password) *
+[AdminDir L3658 faculty_id placeholder] = e.g. FAC_101
+[AdminDir L3666 alias label] = Alias or Email *
+[AdminDir L3669 alias placeholder (admin)] = e.g. admin2 or admin2@kare.ac.in
+[AdminDir L3669 alias placeholder (non-admin)] = e.g. faculty1 or faculty1@kare.ac.in
+[AdminDir L3676 name label] = Display Name *
+[AdminDir L3679 name placeholder] = e.g. Dr. A. Sharma
+[AdminDir L3687 designation label] = Designation
+[AdminDir L3689 designation placeholder (hod)] = Head of Department
+[AdminDir L3689 designation placeholder (other)] = e.g. Assistant Professor
+[AdminDir L3695 cabin label] = Cabin Location
+[AdminDir L3697 cabin placeholder] = e.g. Tech Block 304
+[AdminDir L3703 phone label] = Phone Number
+[AdminDir L3705 phone placeholder] = e.g. +91 9876543210
+[AdminDir L3711 hours label] = Office Hours
+[AdminDir L3713 hours placeholder] = e.g. Mon/Wed 2-4 PM
+[AdminDir L3721/L3786 preview box heading] = Auto-Generated Credentials:
+[AdminDir L3735 admin password note] = Auto-generated secure password (shown after creation)
+[AdminDir L3743 staff submit] = Create Account & Save Record | Saving…
+
+[AdminDir L3750 stu reg label] = Register Number (Roll Number, min 6 chars) *
+[AdminDir L3754 stu reg placeholder] = e.g. 99240040112
+[AdminDir L3760 stu name label] = Student Full Name *
+[AdminDir L3763 stu name placeholder] = e.g. Jane Doe
+[AdminDir L3769 stu class label] = Class Code (e.g. 24S01) *
+[AdminDir L3772 stu class placeholder] = e.g. 24S01
+[AdminDir L3778 stu batch label] = Calculated Batch & Current Year ({academic_year})
+[AdminDir L3780 stu batch empty] = Enter class code (e.g. 24S01)
+[AdminDir L3792 stu submit] = Create Account & Save Student Record | Saving…
+
+[AdminDir L3805 faculty empty (search/none)] = No matching faculty records | No faculty records
+[AdminDir L3806 faculty empty msg] = No faculty records matched “{dirSearch}”. | Add or import faculty records above.
+[AdminDir L3819-L3822 faculty card labels] = Cabin | Email | Phone | Office hours
+[AdminDir L3829 edit button] = Edit Cabin & Details
+[AdminDir L3841 student empty (search/none)] = No matching student records | No student records
+[AdminDir L3842 student empty msg] = No student records matched “{dirSearch}”. | Add or import student records above.
+[AdminDir L3849-L3854 student headers] = Register Number | Student Name | Login Email | Class Code | Batch & Current Year ({academic_year}) | Status
+[AdminDir L3871-L3873 status badges] = Graduated | Active
+
+[AdminDir L3891 modal eyebrow] = EDIT FACULTY DETAILS
+[AdminDir L3895 modal close] = ✕ Close
+[AdminDir L3900-L3916 modal labels] = Display Name * | Designation | Cabin Location | Phone | Office Hours
+[AdminDir L3922 modal save] = Save Changes | Saving…
+[AdminDir L3925 modal cancel] = Cancel
+
+[AdminDir L3021 faculty CSV mismatch] = Schema mismatch: this file looks like a Student CSV (contains register_number/roll_no). Switch to Student Directory or upload a Faculty CSV with: faculty_id, alias_or_email, display_name, designation, cabin, phone, office_hours.
+[AdminDir L3038 student CSV mismatch] = Schema mismatch: this file looks like a Faculty CSV (contains alias_or_email/cabin/office_hours). Switch to Faculty Directory or upload a Student CSV with: register_number, name, class_code.
+[AdminDir L3259 err faculty_id] = Faculty ID is required and cannot contain spaces or special characters.
+[AdminDir L3263 err faculty_id len] = Faculty ID must be at least 6 characters (used as initial password).
+[AdminDir L3304 err reg len] = Register number must be at least 6 characters with no spaces (used as initial password).
+[AdminDir L3308 err class_code] = Class code must start with a 2-digit admission batch (e.g. 24S01).
+
+
+--------------------------------------------------------------------------------
+20. ADMIN — TIMETABLE MANAGEMENT & REVIEW (/app/timetable & /app/timetable/:id)
+--------------------------------------------------------------------------------
+[AdminTT L3977 eyebrow] = ADMIN TIMETABLE MANAGEMENT
+[AdminTT L3978 title] = Timetable Management
+[AdminTT L3979 description] = Upload official timetable PDFs, review class slots, and publish verified departmental schedules.
+[AdminTT L3986 card eyebrow] = UPLOAD SCHEDULE
+[AdminTT L3987 card title] = Upload official timetable PDF
+[AdminTT L3988 card subtitle] = Upload the complete schedule PDF. Timetables require review before publishing.
+[AdminTT L3991 file label] = Choose timetable PDF
+[AdminTT L3995 submit] = ↑ Upload for review | Uploading…
+[AdminTT L3964 notice success] = Timetable PDF uploaded. Ready for review and schedule publication.
+[AdminTT L3968 notice error] = Unable to upload timetable.
+[AdminTT L4001 history eyebrow] = UPLOAD HISTORY
+[AdminTT L4001 history title] = Timetable versions
+[AdminTT L4002 refresh] = Refresh ↻
+[AdminTT L4006 loading] = Loading timetables…
+[AdminTT L4010 empty title] = No timetable uploads yet
+[AdminTT L4010 empty message] = Upload a timetable PDF above to get started.
+[AdminTT L4018 entry unit] = {count} entries
+[AdminTT L4021 row button] = Review →
+
+[TTReview L4094 eyebrow] = SCHEDULE REVIEW
+[TTReview L4095 title] = Review Timetable
+[TTReview L4096 description] = Verify extracted class and slot entries before publishing.
+[TTReview L4097 back button] = ← Back to timetables
+[TTReview L4101 loading] = Loading timetable review…
+[TTReview L4105 not found title] = Timetable not found
+[TTReview L4105 not found msg] = This timetable could not be found.
+[TTReview L4115 empty title] = No entries extracted
+[TTReview L4115 empty msg] = Please review the uploaded PDF.
+[TTReview L4121-L4127 table headers] = Faculty | Day | Period | Time | Course | Class | Room
+[TTReview L4217 publish button] = Publish reviewed timetable | Publishing…
+[TTReview L4082 notice success] = Reviewed timetable published.
+[TTReview L4085 notice error] = Unable to publish timetable.
+
+
+--------------------------------------------------------------------------------
+21. ADMIN — MANAGEMENT / AUTHORIZED ACCOUNTS (/app/admin)
+--------------------------------------------------------------------------------
+[AdminAccounts L4702 eyebrow] = CSE ADMINISTRATION
+[AdminAccounts L4703 title] = Authorized Accounts
+[AdminAccounts L4704 description] = Manage registered accounts, reset passwords, and activate or deactivate user access.
+[AdminAccounts L4713 section eyebrow] = USER ACCOUNTS
+[AdminAccounts L4715 section heading] = Registered accounts ({count})
+[AdminAccounts L4727 bulk action btn] = Deactivate selected ({count})
+[AdminAccounts L4730 refresh] = Refresh ↻
+[AdminAccounts L4737 search aria-label] = Search accounts, faculty, and students
+[AdminAccounts L4738 search placeholder] = Search faculty, students, or accounts by name, email, register number, or role...
+[AdminAccounts L4744 clear btn] = Clear ✕
+[AdminAccounts L4752 empty title] = No matching user accounts | No registered accounts
+[AdminAccounts L4753 empty msg] = No accounts matched “{adminSearch}”. | Provisioned accounts will appear here.
+[AdminAccounts L4778 select all label] = Select all active ({count})
+[AdminAccounts L4780 selected count] = {count} selected
+[AdminAccounts L4793 pwd status (user)] = Changed by user on {date}
+[AdminAccounts L4794 pwd status (admin)] = Password set by admin
+[AdminAccounts L4822 active/inactive] = Active | Inactive
+[AdminAccounts L4827 btn 1] = Reset password
+[AdminAccounts L4830 btn 2] = Deactivate | Activate
+[AdminAccounts L4843 search subheading 1 eyebrow] = FACULTY DIRECTORY MATCHES
+[AdminAccounts L4844 search subheading 1 title] = Faculty ({count})
+[AdminAccounts L4848 search faculty empty] = No faculty profiles matched “{adminSearch}”.
+[AdminAccounts L4870 search subheading 2 eyebrow] = STUDENT DIRECTORY MATCHES
+[AdminAccounts L4871 search subheading 2 title] = Students ({count})
+[AdminAccounts L4875 search student empty] = No student records matched “{adminSearch}”.
+[AdminAccounts L4559 confirm deactivate] = Deactivate {title}?
+[AdminAccounts L4565 notice toggle] = Account activated. | Account deactivated.
+[AdminAccounts L4577 confirm bulk] = Deactivate {count} selected account(s)?
+[AdminAccounts L4583 notice bulk] = Deactivated {count} selected account(s).
+[AdminAccounts L4615 notice reset] = Password reset for {email}. Temporary password: {password}
+
+
+--------------------------------------------------------------------------------
+22. SEARCH & CAMPUS ASSISTANT (/app/search)
+--------------------------------------------------------------------------------
+[Search L4234 restricted title] = Access Restricted
+[Search L4235 restricted msg] = Search and campus discovery are only available for students and faculty members.
+[Search L4237 restricted btn] = Back to Overview
+[Search L4335 eyebrow] = CSE KNOWLEDGE
+[Search L4336 title] = Search & Campus Assistant
+[Search L4337 description] = Search verified faculty by name or role (e.g. non-cgpa coordinator), procedures, and official documents.
+[Search L4341 loading modal] = Loading faculty profile and availability…
+[Search L4345 search card eyebrow] = DEPARTMENT SEARCH
+[Search L4346 search card title] = Find the right information
+[Search L4348 subtitle (student)] = Search faculty by name or in-charge role (e.g. "non-cgpa coordinator"), view free periods, procedures, and forms.
+[Search L4349 subtitle (faculty)] = Search faculty members by name or role, student roll numbers, and department procedures.
+[Search L4354 search aria-label] = Search departmental information
+[Search L4355 search placeholder] = Search faculty name, role (e.g. non-cgpa coordinator), procedure...
+[Search L4359 search button] = Search ⌕
+[Search L4362 searching] = Searching CSE information…
+[Search L4365 no match title] = No verified matches found
+[Search L4365 no match msg] = No results found for “{submitted}”. Try searching by faculty name, subject, or role.
+[Search L4370 count suffix] = {count} RESULT | {count} RESULTS
+[Search L4384 faculty action] = View Profile & Availability →
+[Search L4389 doc action] = Download document ↓
+
+[Search L4403 assistant eyebrow] = CAMPUS ASSISTANT
+[Search L4404 assistant title] = Ask a question
+[Search L4407 assistant subtitle] = Answers use verified CSE records. If verified information is missing, the assistant will say so.
+[Search L4409 assistant label] = Your question
+[Search L4415 assistant placeholder] = Who is the 2024 batch coordinator? Where can I submit a leave letter?
+[Search L4419 assistant submit] = Ask Campus Connect → | Thinking…
+[Search L4426 response eyebrow] = GROUNDED RESPONSE
+[Search L4430 response sources] = Sources consulted:
+[Search L4326 assistant error] = Assistant unavailable.
+
+[SearchModal L4458 eyebrow] = FACULTY PROFILE
+[SearchModal L4462 close] = ✕ Close
+[SearchModal L4467 hod heading] = Department Leadership
+[SearchModal L4468 hod subject prefix] = Subject / Responsibility: {role}
+[SearchModal L4470 hod privacy notice] = For official inquiries, appointments, or administrative requests with the Head of Department, please submit a request through the departmental office.
+[SearchModal L4476-L4478 contact labels] = Cabin / Office | Email | Phone
+[SearchModal L4483 resp heading] = Assigned Department Responsibilities
+[SearchModal L4495 avail heading] = Current Free Periods & Reported Availability
+[SearchModal L4498 avail empty] = No free timetable periods recorded for this week.
+[SearchModal L4512 note prefix] = Note: “{note}”
+
+
+--------------------------------------------------------------------------------
+23. SHARED HELPERS (METRIC CARD, FREE PERIODS PREVIEW, INLINE ERROR)
+--------------------------------------------------------------------------------
+[MetricCard L538 link] = Open details ↗
+[FreePeriodsPreview L559 hod note] = For appointments with the HOD, please submit an official request through the departmental office.
+[FreePeriodsPreview L566 title] = Free Periods & Availability
+[FreePeriodsPreview L569 empty] = No free timetable periods recorded.
+[FreePeriodsPreview L583 note] = Note: {note}
+[InlineError L4913 title] = We couldn’t load this information
+[InlineError L4915 button] = Try again ↻

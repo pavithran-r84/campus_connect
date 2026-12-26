@@ -14,6 +14,7 @@ interface ProvisionUserInput {
   register_number?: string;
   reset_password?: boolean;
   allow_existing?: boolean;
+  ignore_existing?: boolean;
 }
 
 Deno.serve(async (req: Request) => {
@@ -99,7 +100,7 @@ Deno.serve(async (req: Request) => {
       email: string;
       password?: string;
       user_id?: string;
-      status: 'created' | 'reused' | 'reset' | 'error';
+      status: 'created' | 'reused' | 'reset' | 'skipped_existing' | 'error';
       error?: string;
     }> = [];
 
@@ -113,12 +114,28 @@ Deno.serve(async (req: Request) => {
         results.push({ email: normalizedEmail, status: 'error', error: 'Missing email or password.' });
         continue;
       }
+      if (!item.ignore_existing && rawPassword.length < 6) {
+        results.push({
+          email: normalizedEmail,
+          status: 'error',
+          error: 'Password must be at least 6 characters (use a 6+ character register number).',
+        });
+        continue;
+      }
 
       try {
         let userId = authByEmail.get(normalizedEmail);
         let status: 'created' | 'reused' | 'reset' = 'reused';
 
         if (!userId) {
+          if (rawPassword.length < 6) {
+            results.push({
+              email: normalizedEmail,
+              status: 'error',
+              error: 'Password must be at least 6 characters (use a 6+ character register number).',
+            });
+            continue;
+          }
           const { data: created, error: createErr } = await adminClient.auth.admin.createUser({
             email: normalizedEmail,
             password: rawPassword,
@@ -156,6 +173,14 @@ Deno.serve(async (req: Request) => {
             throw new Error(`Error resetting password (${normalizedEmail}): ${resetErr.message}`);
           }
           status = 'reset';
+        } else if (item.ignore_existing) {
+          results.push({
+            email: normalizedEmail,
+            user_id: userId,
+            status: 'skipped_existing',
+            error: `Account already exists for ${normalizedEmail} — ignored.`,
+          });
+          continue;
         } else if (!item.allow_existing) {
           // Option (b): refuse silent password skip on existing email during single-create
           const msg = `Account already exists for ${normalizedEmail}. Use Reset password instead.`;
@@ -164,14 +189,23 @@ Deno.serve(async (req: Request) => {
         }
 
         // Ensure public.profiles carries the exact role & display name (overrides trigger's student default)
-        const { error: upsertErr } = await adminClient.from('profiles').upsert({
+        const profilePayload: Record<string, unknown> = {
           id: userId,
           email: normalizedEmail,
           role,
           display_name: displayName,
           is_active: true,
           updated_at: new Date().toISOString(),
-        });
+        };
+        if (status === 'created' || status === 'reset') {
+          profilePayload.last_password_changed_at = null;
+        }
+
+        let { error: upsertErr } = await adminClient.from('profiles').upsert(profilePayload);
+        if (upsertErr && /last_password_changed_at/i.test(upsertErr.message || '')) {
+          delete profilePayload.last_password_changed_at;
+          ({ error: upsertErr } = await adminClient.from('profiles').upsert(profilePayload));
+        }
         if (upsertErr) {
           console.error('[admin-create-users] profiles upsert failed:', normalizedEmail, upsertErr);
           throw new Error(`Error saving profile (${normalizedEmail}): ${upsertErr.message}`);

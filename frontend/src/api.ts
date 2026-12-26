@@ -33,6 +33,7 @@ export interface User {
   email: string;
   role: UserRole;
   display_name: string;
+  last_password_changed_at?: string | null;
 }
 
 export interface RecordItem {
@@ -158,7 +159,12 @@ function buildFreePeriods(
       if (!taughtSlots.has(key)) {
         const update = availList.find((a) => {
           if (a.day_of_week === dayCfg.day_of_week && a.period_number === slotInfo.period) return true;
-          if (a.starts_at && a.expires_at && String(a.starts_at) <= nowIso && String(a.expires_at) > nowIso) return true;
+          if (
+            (a.day_of_week === null || a.day_of_week === undefined)
+            && (a.period_number === null || a.period_number === undefined)
+            && a.starts_at && a.expires_at
+            && String(a.starts_at) <= nowIso && String(a.expires_at) > nowIso
+          ) return true;
           return false;
         });
 
@@ -247,19 +253,20 @@ interface AuthProvisionInput {
   register_number?: string;
   reset_password?: boolean;
   allow_existing?: boolean;
+  ignore_existing?: boolean;
 }
 
 interface AuthProvisionResult {
   email: string;
   password?: string;
   user_id?: string;
-  status: 'created' | 'reused' | 'reset' | 'error';
+  status: 'created' | 'reused' | 'reset' | 'skipped_existing' | 'error';
   error?: string;
 }
 
 async function provisionAuthUsersViaEdge(
   users: AuthProvisionInput[],
-  options?: { allowExisting?: boolean },
+  options?: { allowExisting?: boolean; ignoreExisting?: boolean },
 ): Promise<{
   results: AuthProvisionResult[];
   warning?: string;
@@ -268,6 +275,7 @@ async function provisionAuthUsersViaEdge(
   const payloadUsers = users.map((u) => ({
     ...u,
     allow_existing: u.allow_existing ?? options?.allowExisting ?? false,
+    ignore_existing: u.ignore_existing ?? options?.ignoreExisting ?? false,
   }));
 
   const { data, error, response } = await supabase.functions.invoke('admin-create-users', {
@@ -377,6 +385,7 @@ async function getCurrentUserProfile(): Promise<User | null> {
     email: profile.email,
     role: profile.role,
     display_name: profile.display_name,
+    last_password_changed_at: (profile as { last_password_changed_at?: string | null }).last_password_changed_at ?? null,
   };
 }
 
@@ -498,9 +507,6 @@ export const api = {
       }
 
       const facultyList = Array.from(facultyMap.values());
-      const nonHodIds = facultyList.filter((f) => !f.is_hod).map((f) => String(f.id));
-      const freePeriodsMap = await enrichFacultyWithFreePeriods(nonHodIds, new Date().toISOString());
-
       const result = facultyList.map((fac) => {
         const subjects = Array.from(fac.subjects as Set<string>).join(', ') || 'CSE Department Subject';
         const isHod = Boolean(fac.is_hod);
@@ -514,8 +520,6 @@ export const api = {
           office_hours: fac.office_hours,
           subject: subjects,
           is_hod: isHod,
-          // Rule D7: Do not reveal HOD's full schedule or free periods to students
-          free_periods: isHod ? [] : (freePeriodsMap.get(String(fac.id)) || []),
         };
       });
 
@@ -525,6 +529,109 @@ export const api = {
           section: stu.section || stuBatchInfo.class_code,
         },
         faculty: result,
+      } as unknown as T;
+    }
+
+    // 3c. Student: All Faculty Cabin, Contact & Availability (includes HOD In cabin / Not available in cabin only)
+    if (route === '/student/faculty-availability') {
+      const user = await getCurrentUserProfile();
+      if (!user) throw new ApiError('Authentication required', 401);
+
+      const nowIso = new Date().toISOString();
+      const { data: allFac, error: facErr } = await supabase
+        .from('faculty_profiles')
+        .select('id, faculty_id, faculty_alias, full_name, designation, email, phone, cabin, office_hours, is_active')
+        .eq('is_active', true)
+        .order('full_name');
+
+      if (facErr) throw new ApiError(facErr.message, 500);
+      const facList = (allFac || []) as RecordItem[];
+
+      const nonHodIds = facList.filter((f) => !isHodFaculty(f)).map((f) => String(f.id));
+      const hodIds = facList.filter((f) => isHodFaculty(f)).map((f) => String(f.id));
+
+      const [freePeriodsMap, hodUpdatesRes] = await Promise.all([
+        enrichFacultyWithFreePeriods(nonHodIds, nowIso),
+        hodIds.length > 0
+          ? supabase
+              .from('availability_updates')
+              .select('faculty_id, status, note, message, created_at, expires_at')
+              .in('faculty_id', hodIds)
+              .in('status', ['In cabin', 'Not in cabin'])
+              .gt('expires_at', nowIso)
+              .order('created_at', { ascending: false })
+          : Promise.resolve({ data: [] as RecordItem[], error: null }),
+      ]);
+
+      const latestHodByFac = new Map<string, RecordItem>();
+      ((hodUpdatesRes.data || []) as RecordItem[]).forEach((u) => {
+        const fid = String(u.faculty_id || '');
+        if (fid && !latestHodByFac.has(fid)) {
+          latestHodByFac.set(fid, u);
+        }
+      });
+
+      const items = facList.map((f) => {
+        const isHod = isHodFaculty(f);
+        if (isHod) {
+          const latestHod = latestHodByFac.get(String(f.id));
+          const hodStatus = latestHod?.status === 'In cabin' ? 'In cabin' : 'Not available in cabin';
+          return {
+            id: f.id,
+            faculty_id: f.faculty_id,
+            name: f.full_name || 'Head of Department',
+            designation: 'Head of Department',
+            cabin: f.cabin || 'Department Office',
+            email: f.email || 'hod@kare.ac.in',
+            phone: f.phone || '—',
+            office_hours: f.office_hours || 'By appointment',
+            is_hod: true,
+            hod_cabin_status: hodStatus,
+            hod_cabin_note: latestHod ? String(latestHod.note || latestHod.message || '') : '',
+            hod_updated_at: latestHod?.created_at || null,
+            free_periods: [],
+          };
+        }
+
+        return {
+          id: f.id,
+          faculty_id: f.faculty_id,
+          name: f.full_name,
+          designation: f.designation || 'Faculty',
+          cabin: f.cabin || 'Not recorded',
+          email: f.email || '—',
+          phone: f.phone || '—',
+          office_hours: f.office_hours || '—',
+          is_hod: false,
+          free_periods: freePeriodsMap.get(String(f.id)) || [],
+        };
+      });
+
+      items.sort((a, b) => (a.is_hod === b.is_hod ? 0 : a.is_hod ? -1 : 1));
+      return { faculty: items } as unknown as T;
+    }
+
+    // 3b. Student: Own Profile
+    if (route === '/student/my-profile') {
+      const user = await getCurrentUserProfile();
+      if (!user) throw new ApiError('Authentication required', 401);
+
+      const { data: stu } = await supabase
+        .from('student_profiles')
+        .select('id, student_id, register_number, class_code, section, year')
+        .eq('user_id', user.id)
+        .maybeSingle();
+
+      const batchInfo = stu ? resolveStudentBatchInfo(stu.class_code || stu.section, stu.year) : null;
+      return {
+        user,
+        student: stu
+          ? {
+              ...stu,
+              register_number: stu.register_number || stu.student_id || '—',
+              ...(batchInfo || {}),
+            }
+          : null,
       } as unknown as T;
     }
 
@@ -628,17 +735,6 @@ export const api = {
         if (b && !isBatchGraduated(b)) batchSet.add(b);
       }
 
-      // Collect non-HOD faculty IDs across all active assignments so free periods are fetched in one batch
-      const assignedNonHodIds: string[] = [];
-      for (const r of respList) {
-        const activeAssignment = (r.assignments || []).find((a: RecordItem) => (a.faculty as RecordItem)?.is_active);
-        const fac = activeAssignment?.faculty as RecordItem | undefined;
-        if (fac?.id && !isHodFaculty(fac)) {
-          assignedNonHodIds.push(String(fac.id));
-        }
-      }
-      const freePeriodsMap = await enrichFacultyWithFreePeriods(assignedNonHodIds, new Date().toISOString());
-
       const batchCoordinators: RecordItem[] = [];
       const customInCharges: RecordItem[] = [];
       const otherInCharges: RecordItem[] = [];
@@ -680,7 +776,6 @@ export const api = {
           phone: isHod ? 'Department Office' : (fac?.phone || '—'),
           office_hours: isHod ? 'By appointment' : (fac?.office_hours || '—'),
           is_hod: isHod,
-          free_periods: facId && !isHod ? (freePeriodsMap.get(facId) || []) : [],
         };
 
         if (r.is_year_coordinator && batchScope) {
@@ -1480,6 +1575,72 @@ export const api = {
       return undefined as unknown as T;
     }
 
+    // 2b. Self-service Change Password (Student and Faculty only)
+    if (route === '/auth/change-password') {
+      const user = await getCurrentUserProfile();
+      if (!user) throw new ApiError('Authentication required', 401);
+      if (user.role !== 'student' && user.role !== 'faculty') {
+        throw new ApiError('Self-service password change is available for student and faculty accounts only.', 403);
+      }
+
+      const payload = (body || {}) as { currentPassword?: string; newPassword?: string };
+      const currentPassword = String(payload.currentPassword ?? '');
+      const newPassword = String(payload.newPassword ?? '');
+
+      if (!currentPassword) {
+        throw new ApiError('Current password is required.', 400);
+      }
+      if (newPassword.length < 6) {
+        throw new ApiError('New password must be at least 6 characters.', 400);
+      }
+
+      // Verify the user's current password before calling updateUser
+      let verifyError: unknown = null;
+      try {
+        const verifyRes = await supabase.auth.signInWithPassword({
+          email: user.email,
+          password: currentPassword,
+        });
+        verifyError = verifyRes.error;
+      } catch (caught) {
+        const mapped = formatLoginError(caught);
+        throw new ApiError(mapped.message, mapped.status);
+      }
+
+      if (verifyError) {
+        const mapped = formatLoginError(verifyError);
+        if (mapped.message === 'Invalid login credentials') {
+          throw new ApiError('Current password is incorrect.', 400);
+        }
+        throw new ApiError(mapped.message, mapped.status);
+      }
+
+      const { error: updateErr } = await supabase.auth.updateUser({ password: newPassword });
+      if (updateErr) {
+        throw new ApiError(updateErr.message || 'Unable to update password.', 400);
+      }
+
+      const changedAt = new Date().toISOString();
+      const { error: profErr } = await supabase
+        .from('profiles')
+        .update({ last_password_changed_at: changedAt, updated_at: changedAt })
+        .eq('id', user.id);
+
+      if (profErr) {
+        if (/last_password_changed_at/i.test(profErr.message || '')) {
+          await supabase.from('profiles').update({ updated_at: changedAt }).eq('id', user.id);
+          return {
+            ok: true,
+            changed_at: changedAt,
+            tracking_warning: 'Password updated, but profiles.last_password_changed_at column is not migrated yet (run supabase/14_password_tracking.sql).',
+          } as unknown as T;
+        }
+        throw new ApiError(`Password updated, but profile timestamp failed: ${profErr.message}`, 500);
+      }
+
+      return { ok: true, changed_at: changedAt } as unknown as T;
+    }
+
     // 3. Mark Student Notifications as Read
     if (route === '/student/notifications/mark-read') {
       const user = await getCurrentUserProfile();
@@ -2022,46 +2183,82 @@ export const api = {
       return { answer, sources } as unknown as T;
     }
 
-    // 10. Admin creates single faculty (strictly refuses overwriting existing faculty links or reusing existing emails silently)
+    // 10. Admin creates single staff/faculty/hod/admin account (initial password = faculty_id for faculty/hod)
     if (route === '/faculty') {
       const user = await getCurrentUserProfile();
       if (!user || user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
 
       const payload = body as {
+        faculty_id?: string;
         alias_or_email: string;
         display_name: string;
+        role?: UserRole;
         designation?: string;
         cabin?: string;
         phone?: string;
         office_hours?: string;
       };
 
+      const targetRole: UserRole =
+        payload.role === 'hod' || payload.role === 'admin' || payload.role === 'faculty'
+          ? payload.role
+          : 'faculty';
+
       const aliasOrEmail = (payload.alias_or_email || '').trim().toLowerCase();
-      if (!aliasOrEmail) throw new ApiError('Alias or email is required', 400);
+      if (!aliasOrEmail || /\s/.test(aliasOrEmail)) {
+        throw new ApiError('Valid alias or email without spaces is required', 400);
+      }
       const isEmail = aliasOrEmail.includes('@');
+      if (isEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(aliasOrEmail)) {
+        throw new ApiError('Invalid email format', 400);
+      }
       const alias = (isEmail ? aliasOrEmail.split('@')[0] : aliasOrEmail).trim().toLowerCase();
+      if (!isEmail && !/^[a-z0-9._-]+$/i.test(alias)) {
+        throw new ApiError('Alias may only contain letters, digits, dots, underscores, or hyphens', 400);
+      }
       const email = isEmail ? aliasOrEmail : `${alias}@kare.ac.in`;
-      const facultyId = alias.toUpperCase().startsWith('FAC_') ? alias.toUpperCase() : `FAC_${alias}`;
-      const displayName = payload.display_name.trim();
-      if (!displayName) throw new ApiError('Display name is required', 400);
 
-      // Guard before Auth creation: refuse colliding with an existing faculty profile
-      const { data: existingFac } = await supabase
-        .from('faculty_profiles')
-        .select('id, user_id, faculty_id, email, full_name')
-        .or(`faculty_id.ilike.${facultyId},faculty_alias.eq.${alias},email.ilike.${email}`)
-        .maybeSingle();
-
-      if (existingFac) {
-        throw new ApiError(
-          `Faculty record already exists (${existingFac.faculty_id} · ${existingFac.email || 'no email'}). Edit the existing record or use Reset password in Authorized Accounts instead.`,
-          409,
-        );
+      const facultyId = (payload.faculty_id || '').trim();
+      if (targetRole !== 'admin') {
+        if (!facultyId || /\s/.test(facultyId) || !/^[A-Za-z0-9_-]+$/.test(facultyId)) {
+          throw new ApiError('Faculty ID is required and may only contain letters, digits, underscores, or hyphens (no spaces).', 400);
+        }
+        if (facultyId.length < 6) {
+          throw new ApiError('Faculty ID must be at least 6 characters so it can be used as the initial password.', 400);
+        }
       }
 
-      const generatedPassword = generateClientPassword();
+      const displayName = (payload.display_name || '').trim();
+      if (!displayName) throw new ApiError('Display name is required', 400);
+
+      // Guard before Auth creation: refuse colliding with an existing profile or faculty/hod record
+      const { data: existingProf } = await supabase
+        .from('profiles')
+        .select('id, email')
+        .ilike('email', email)
+        .maybeSingle();
+      if (existingProf) {
+        throw new ApiError(`Account already exists for ${email}. Use Reset password in Management if needed.`, 409);
+      }
+
+      if (targetRole === 'faculty' || targetRole === 'hod') {
+        const { data: existingFac } = await supabase
+          .from('faculty_profiles')
+          .select('id, user_id, faculty_id, email, full_name')
+          .or(`faculty_id.ilike.${facultyId},faculty_alias.eq.${alias},email.ilike.${email}`)
+          .maybeSingle();
+
+        if (existingFac) {
+          throw new ApiError(
+            `Faculty record already exists (${existingFac.faculty_id} · ${existingFac.email || 'no email'}). Edit the existing record or use Reset password in Management instead.`,
+            409,
+          );
+        }
+      }
+
+      const initialPassword = targetRole === 'admin' ? generateClientPassword() : facultyId;
       const authRes = await provisionAuthUsersViaEdge(
-        [{ email, password: generatedPassword, role: 'faculty', display_name: displayName }],
+        [{ email, password: initialPassword, role: targetRole, display_name: displayName }],
         { allowExisting: false },
       );
       const authItem = authRes.results.find((r) => r.email === email);
@@ -2069,8 +2266,18 @@ export const api = {
       if (authRes.warning || !authItem || authItem.status !== 'created' || !authItem.user_id) {
         throw new ApiError(
           authItem?.error || authRes.warning || `Could not provision confirmed Auth login for ${email}.`,
-          400,
+          authItem?.error?.includes('already exists') ? 409 : 400,
         );
+      }
+
+      if (targetRole === 'admin') {
+        return {
+          id: authItem.user_id,
+          email,
+          role: 'admin',
+          display_name: displayName,
+          credentials: [{ email, password: authItem.password || initialPassword, role: 'admin' }],
+        } as unknown as T;
       }
 
       const { data, error } = await supabase
@@ -2081,7 +2288,7 @@ export const api = {
           faculty_alias: alias,
           full_name: displayName,
           email,
-          designation: payload.designation?.trim() || 'Faculty',
+          designation: payload.designation?.trim() || (targetRole === 'hod' ? 'Head of Department' : 'Faculty'),
           cabin: payload.cabin?.trim() || null,
           phone: payload.phone?.trim() || null,
           office_hours: payload.office_hours?.trim() || null,
@@ -2093,11 +2300,11 @@ export const api = {
       if (error) throw new ApiError(error.message, 400);
       return {
         ...data,
-        credentials: [{ email, password: authItem.password || generatedPassword, role: 'faculty' }],
+        credentials: [{ email, password: authItem.password || initialPassword, role: targetRole }],
       } as unknown as T;
     }
 
-    // 11. Admin creates single student (strictly refuses overwriting existing student links or reusing existing emails silently)
+    // 11. Admin creates single student (auto email {reg}@kare.ac.in, initial password = register_number)
     if (route === '/students') {
       const user = await getCurrentUserProfile();
       if (!user || user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
@@ -2110,23 +2317,37 @@ export const api = {
       };
 
       const regNo = (payload.register_number || '').trim();
-      if (!regNo) throw new ApiError('Register number is required', 400);
+      if (!regNo || /\s/.test(regNo) || !/^[A-Za-z0-9_-]+$/.test(regNo)) {
+        throw new ApiError('Register number must contain only letters, digits, underscores, or hyphens (no spaces).', 400);
+      }
+      if (regNo.length < 6) {
+        throw new ApiError('Register number must be at least 6 characters so it meets the minimum password length.', 400);
+      }
       const studentName = (payload.name || '').trim();
       if (!studentName) throw new ApiError('Student name is required', 400);
       const classCode = (payload.class_code || '').trim().toUpperCase();
-      if (!classCode) throw new ApiError('Class code is required', 400);
+      if (!classCode || !/^[0-9]{2}[A-Za-z0-9]+$/.test(classCode)) {
+        throw new ApiError('Valid class_code with batch prefix (e.g. 24S01) is required', 400);
+      }
       const calculatedYear = resolveStudentBatchInfo(classCode, payload.year).year;
       const email = `${regNo.toLowerCase()}@kare.ac.in`;
 
-      const { data: existingStu } = await supabase
-        .from('student_profiles')
-        .select('id, user_id, register_number')
-        .or(`student_id.eq.${regNo},register_number.eq.${regNo}`)
-        .maybeSingle();
+      const [{ data: existingStu }, { data: existingProf }] = await Promise.all([
+        supabase
+          .from('student_profiles')
+          .select('id, user_id, register_number')
+          .or(`student_id.eq.${regNo},register_number.eq.${regNo}`)
+          .maybeSingle(),
+        supabase
+          .from('profiles')
+          .select('id, email')
+          .ilike('email', email)
+          .maybeSingle(),
+      ]);
 
-      if (existingStu) {
+      if (existingStu || existingProf) {
         throw new ApiError(
-          `Student record already exists for register number ${regNo}. Use Reset password in Authorized Accounts if needed.`,
+          `Account already exists for ${regNo} (${email}). Use Reset password in Management if needed.`,
           409,
         );
       }
@@ -2140,7 +2361,7 @@ export const api = {
       if (authRes.warning || !authItem || authItem.status !== 'created' || !authItem.user_id) {
         throw new ApiError(
           authItem?.error || authRes.warning || `Could not provision confirmed Auth login for ${email}.`,
-          400,
+          authItem?.error?.includes('already exists') ? 409 : 400,
         );
       }
 
@@ -2164,12 +2385,13 @@ export const api = {
       } as unknown as T;
     }
 
-    // 12. Admin bulk import faculty
+    // 12. Admin bulk import faculty (initial password = faculty_id; ignores existing accounts without failing the rest of the CSV)
     if (route === '/bulk-import/faculty') {
       const user = await getCurrentUserProfile();
       if (!user || user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
 
       const rows = body as Array<{
+        faculty_id: string;
         alias_or_email: string;
         display_name: string;
         designation?: string;
@@ -2187,78 +2409,85 @@ export const api = {
         const isEmail = aliasOrEmail.includes('@');
         const alias = (isEmail ? aliasOrEmail.split('@')[0] : aliasOrEmail).trim().toLowerCase();
         const email = isEmail ? aliasOrEmail : `${alias}@kare.ac.in`;
-        const facultyId = alias.toUpperCase().startsWith('FAC_') ? alias.toUpperCase() : `FAC_${alias}`;
+        const facultyId = (row.faculty_id || '').trim();
         const displayName = (row.display_name || alias).trim();
-        return { row, alias, email, facultyId, displayName, password: generateClientPassword() };
+        return { row, alias, email, facultyId, displayName, password: facultyId };
       });
 
-      const authRes = await provisionAuthUsersViaEdge(
-        prepared.map((p) => ({ email: p.email, password: p.password, role: 'faculty', display_name: p.displayName })),
-        { allowExisting: true },
-      );
+      const { data: existingFacRows } = await supabase
+        .from('faculty_profiles')
+        .select('faculty_id, faculty_alias, email');
+      const existingFacKeys = new Set<string>();
+      (existingFacRows || []).forEach((f) => {
+        if (f.faculty_id) existingFacKeys.add(String(f.faculty_id).toUpperCase());
+        if (f.faculty_alias) existingFacKeys.add(String(f.faculty_alias).toLowerCase());
+        if (f.email) existingFacKeys.add(String(f.email).toLowerCase());
+      });
+
+      const toProvision: typeof prepared = [];
+      const rowErrors: Array<{ email: string; error: string }> = [];
+      let skippedCount = 0;
+
+      for (const item of prepared) {
+        if (!item.facultyId || item.facultyId.length < 6 || /\s/.test(item.facultyId)) {
+          rowErrors.push({
+            email: item.email || item.facultyId || '—',
+            error: 'faculty_id must be at least 6 characters with no spaces (used as initial password).',
+          });
+          continue;
+        }
+        if (
+          existingFacKeys.has(item.facultyId.toUpperCase())
+          || existingFacKeys.has(item.alias)
+          || existingFacKeys.has(item.email)
+        ) {
+          skippedCount++;
+          rowErrors.push({ email: item.email, error: 'Account already exists — ignored.' });
+          continue;
+        }
+        toProvision.push(item);
+      }
+
+      const authRes = toProvision.length > 0
+        ? await provisionAuthUsersViaEdge(
+            toProvision.map((p) => ({ email: p.email, password: p.password, role: 'faculty', display_name: p.displayName })),
+            { ignoreExisting: true },
+          )
+        : { results: [] as AuthProvisionResult[] };
       const authByEmail = new Map(authRes.results.map((r) => [r.email, r]));
 
       let count = 0;
-      const rowErrors: Array<{ email: string; error: string }> = [];
-
-      for (const item of prepared) {
+      for (const item of toProvision) {
         const authItem = authByEmail.get(item.email);
+        if (authItem?.status === 'skipped_existing') {
+          skippedCount++;
+          rowErrors.push({ email: item.email, error: authItem.error || 'Account already exists — ignored.' });
+          continue;
+        }
         if (authItem?.status === 'error') {
           rowErrors.push({ email: item.email, error: authItem.error || 'Auth provisioning error' });
           continue;
         }
-        if (!authItem?.user_id) {
+        if (!authItem?.user_id || authItem.status !== 'created') {
           rowErrors.push({ email: item.email, error: authRes.warning || 'No Auth user_id returned' });
           continue;
         }
 
-        const { data: existing } = await supabase
-          .from('faculty_profiles')
-          .select('id, user_id, email')
-          .or(`faculty_alias.eq.${item.alias},faculty_id.eq.${item.facultyId}`)
-          .maybeSingle();
-
-        if (existing) {
-          if (existing.user_id && existing.user_id !== authItem.user_id) {
-            rowErrors.push({
-              email: item.email,
-              error: `Refused to overwrite existing user_id link on ${item.facultyId} (belongs to ${existing.email || existing.user_id}).`,
-            });
-            continue;
-          }
-          const { error: updErr } = await supabase
-            .from('faculty_profiles')
-            .update({
-              user_id: existing.user_id || authItem.user_id,
-              full_name: item.displayName,
-              designation: item.row.designation?.trim() || 'Faculty',
-              cabin: item.row.cabin?.trim() || null,
-              phone: item.row.phone?.trim() || null,
-              office_hours: item.row.office_hours?.trim() || null,
-              email: item.email,
-            })
-            .eq('id', existing.id);
-          if (updErr) {
-            rowErrors.push({ email: item.email, error: updErr.message });
-            continue;
-          }
-        } else {
-          const { error: insErr } = await supabase.from('faculty_profiles').insert({
-            user_id: authItem.user_id,
-            faculty_id: item.facultyId,
-            faculty_alias: item.alias,
-            full_name: item.displayName,
-            email: item.email,
-            designation: item.row.designation?.trim() || 'Faculty',
-            cabin: item.row.cabin?.trim() || null,
-            phone: item.row.phone?.trim() || null,
-            office_hours: item.row.office_hours?.trim() || null,
-            is_active: true,
-          });
-          if (insErr) {
-            rowErrors.push({ email: item.email, error: insErr.message });
-            continue;
-          }
+        const { error: insErr } = await supabase.from('faculty_profiles').insert({
+          user_id: authItem.user_id,
+          faculty_id: item.facultyId,
+          faculty_alias: item.alias,
+          full_name: item.displayName,
+          email: item.email,
+          designation: item.row.designation?.trim() || 'Faculty',
+          cabin: item.row.cabin?.trim() || null,
+          phone: item.row.phone?.trim() || null,
+          office_hours: item.row.office_hours?.trim() || null,
+          is_active: true,
+        });
+        if (insErr) {
+          rowErrors.push({ email: item.email, error: insErr.message });
+          continue;
         }
         count++;
       }
@@ -2266,18 +2495,17 @@ export const api = {
       const createdCredentials = authRes.results
         .filter((r) => r.status === 'created' && r.password)
         .map((r) => ({ email: r.email, password: r.password!, role: 'faculty' }));
-      const reusedCount = authRes.results.filter((r) => r.status === 'reused').length;
 
       return {
         count,
-        reusedCount,
+        skippedCount,
         credentials: createdCredentials,
         rowErrors,
         auth_warning: authRes.warning,
       } as unknown as T;
     }
 
-    // 13. Admin bulk import students
+    // 13. Admin bulk import students (ignores existing accounts without failing the rest of the CSV)
     if (route === '/bulk-import/students') {
       const user = await getCurrentUserProfile();
       if (!user || user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
@@ -2302,74 +2530,77 @@ export const api = {
         return { regNo, classCode, yearNum, email, displayName };
       });
 
-      const authRes = await provisionAuthUsersViaEdge(
-        prepared.map((p) => ({
-          email: p.email,
-          password: p.regNo,
-          role: 'student',
-          display_name: p.displayName,
-          register_number: p.regNo,
-        })),
-        { allowExisting: true },
-      );
+      const { data: existingStuRows } = await supabase
+        .from('student_profiles')
+        .select('student_id, register_number');
+      const existingRegSet = new Set<string>();
+      (existingStuRows || []).forEach((s) => {
+        if (s.student_id) existingRegSet.add(String(s.student_id).toLowerCase());
+        if (s.register_number) existingRegSet.add(String(s.register_number).toLowerCase());
+      });
+
+      const toProvision: typeof prepared = [];
+      const rowErrors: Array<{ email: string; error: string }> = [];
+      let skippedCount = 0;
+
+      for (const item of prepared) {
+        if (!item.regNo || item.regNo.length < 6 || /\s/.test(item.regNo)) {
+          rowErrors.push({
+            email: item.email || item.regNo,
+            error: 'Register number must be at least 6 characters with no spaces.',
+          });
+          continue;
+        }
+        if (existingRegSet.has(item.regNo.toLowerCase())) {
+          skippedCount++;
+          rowErrors.push({ email: item.email, error: 'Account already exists — ignored.' });
+          continue;
+        }
+        toProvision.push(item);
+      }
+
+      const authRes = toProvision.length > 0
+        ? await provisionAuthUsersViaEdge(
+            toProvision.map((p) => ({
+              email: p.email,
+              password: p.regNo,
+              role: 'student',
+              display_name: p.displayName,
+              register_number: p.regNo,
+            })),
+            { ignoreExisting: true },
+          )
+        : { results: [] as AuthProvisionResult[] };
       const authByEmail = new Map(authRes.results.map((r) => [r.email, r]));
 
       let count = 0;
-      const rowErrors: Array<{ email: string; error: string }> = [];
-
-      for (const item of prepared) {
+      for (const item of toProvision) {
         const authItem = authByEmail.get(item.email);
+        if (authItem?.status === 'skipped_existing') {
+          skippedCount++;
+          rowErrors.push({ email: item.email, error: authItem.error || 'Account already exists — ignored.' });
+          continue;
+        }
         if (authItem?.status === 'error') {
           rowErrors.push({ email: item.email, error: authItem.error || 'Auth provisioning error' });
           continue;
         }
-        if (!authItem?.user_id) {
+        if (!authItem?.user_id || authItem.status !== 'created') {
           rowErrors.push({ email: item.email, error: authRes.warning || 'No Auth user_id returned' });
           continue;
         }
 
-        const { data: existing } = await supabase
-          .from('student_profiles')
-          .select('id, user_id, register_number')
-          .or(`student_id.eq.${item.regNo},register_number.eq.${item.regNo}`)
-          .maybeSingle();
-
-        if (existing) {
-          if (existing.user_id && existing.user_id !== authItem.user_id) {
-            rowErrors.push({
-              email: item.email,
-              error: `Refused to overwrite existing user_id link on student ${item.regNo}.`,
-            });
-            continue;
-          }
-          const { error: updErr } = await supabase
-            .from('student_profiles')
-            .update({
-              user_id: existing.user_id || authItem.user_id,
-              register_number: item.regNo,
-              student_id: item.regNo,
-              class_code: item.classCode,
-              section: item.classCode,
-              year: item.yearNum,
-            })
-            .eq('id', existing.id);
-          if (updErr) {
-            rowErrors.push({ email: item.email, error: updErr.message });
-            continue;
-          }
-        } else {
-          const { error: insErr } = await supabase.from('student_profiles').insert({
-            user_id: authItem.user_id,
-            student_id: item.regNo,
-            register_number: item.regNo,
-            class_code: item.classCode,
-            section: item.classCode,
-            year: item.yearNum,
-          });
-          if (insErr) {
-            rowErrors.push({ email: item.email, error: insErr.message });
-            continue;
-          }
+        const { error: insErr } = await supabase.from('student_profiles').insert({
+          user_id: authItem.user_id,
+          student_id: item.regNo,
+          register_number: item.regNo,
+          class_code: item.classCode,
+          section: item.classCode,
+          year: item.yearNum,
+        });
+        if (insErr) {
+          rowErrors.push({ email: item.email, error: insErr.message });
+          continue;
         }
         count++;
       }
@@ -2377,11 +2608,10 @@ export const api = {
       const createdCredentials = authRes.results
         .filter((r) => r.status === 'created' && r.password)
         .map((r) => ({ email: r.email, password: r.password!, role: 'student' }));
-      const reusedCount = authRes.results.filter((r) => r.status === 'reused').length;
 
       return {
         count,
-        reusedCount,
+        skippedCount,
         credentials: createdCredentials,
         rowErrors,
         auth_warning: authRes.warning,

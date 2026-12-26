@@ -1,4 +1,4 @@
-import { FormEvent, ReactNode, useCallback, useEffect, useState } from 'react';
+import { FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import { api, ApiError, displayValue, RecordItem, recordsFrom, recordTitle, resolveLoginEmail, User } from './api';
@@ -187,9 +187,11 @@ function getNavItems(role: User['role']) {
       { label: 'Overview', to: '/app', icon: '⌂', end: true },
       { label: 'My faculty', to: '/app/my-faculty', icon: '◉' },
       { label: 'Faculty in-charges', to: '/app/in-charges', icon: '▤' },
+      { label: 'Faculty availability', to: '/app/faculty-availability', icon: '⏱' },
       { label: 'Documents', to: '/app/documents', icon: '▧' },
       { label: 'Procedures', to: '/app/procedures', icon: '✳' },
       { label: 'Search', to: '/app/search', icon: '⌕' },
+      { label: 'Profile', to: '/app/profile', icon: '◉' },
     ];
   }
   if (role === 'faculty') {
@@ -308,7 +310,7 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
             <div className="sidebar-help">
               <span className="help-symbol">?</span>
               <span><b>Need assistance?</b><small>Search CSE records</small></span>
-              <Link to="/app/search" aria-label="Open assistant">→</Link>
+              <Link to="/app/search?assistant=1" aria-label="Open assistant">→</Link>
             </div>
           )}
           <div className="sidebar-version">CAMPUS CONNECT <span>•</span> CSE DEPARTMENT</div>
@@ -370,6 +372,7 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
             {/* Student routes */}
             <Route path="my-faculty" element={<StudentMyFacultyPage />} />
             <Route path="in-charges" element={<FacultyInChargesPage />} />
+            <Route path="faculty-availability" element={user.role === 'student' ? <StudentFacultyAvailabilityPage /> : <Navigate to="/app" replace />} />
 
             {/* Common resources */}
             <Route path="documents" element={<DocumentsPage user={user} />} />
@@ -379,7 +382,16 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
             {/* Faculty & HOD routes */}
             <Route path="timetable" element={user.role !== 'student' ? <TimetableRouter user={user} /> : <Navigate to="/app" replace />} />
             <Route path="timetable/:id" element={<TimetableReview user={user} />} />
-            <Route path="profile" element={<FacultyProfilePage user={user} />} />
+            <Route
+              path="profile"
+              element={
+                user.role === 'student'
+                  ? <StudentProfilePage user={user} />
+                  : user.role === 'faculty' || user.role === 'hod'
+                    ? <FacultyProfilePage user={user} />
+                    : <Navigate to="/app" replace />
+              }
+            />
             <Route path="availability" element={<AvailabilityPage user={user} />} />
 
             {/* HOD & Admin routes */}
@@ -456,7 +468,7 @@ function OverviewPage({ user }: { user: User }) {
           <p className="eyebrow">CAMPUS CONNECT · CSE</p>
           <h2>Department information.<br /><em>All in one place.</em></h2>
           <p>Explore verified faculty profiles, departmental procedures, documents, and real-time availability.</p>
-          <Link to="/app/search" className="button button-light">Ask Campus Connect <span>→</span></Link>
+          <Link to="/app/search?assistant=1" className="button button-light">Ask Campus Connect <span>→</span></Link>
         </div>
         <div className="welcome-graphic" aria-hidden="true">
           <span className="graphic-ring ring-a" />
@@ -604,7 +616,7 @@ function StudentMyFacultyPage() {
       <PageHeading
         eyebrow="STUDENT ACADEMICS"
         title="My Faculty"
-        description="Faculty who teach your class, their cabin locations, free periods, and reported availability."
+        description="Faculty who teach your class, their handling subjects, cabin locations, and official contact details."
       />
 
       {class_info ? (
@@ -635,35 +647,184 @@ function StudentMyFacultyPage() {
         <EmptyState
           icon="◉"
           title="No faculty assigned to your class yet"
-          message="Once the published timetable for your class is uploaded by the department, your teachers and their free periods will appear here."
+          message="Once the published timetable for your class is uploaded by the department, your teachers and handling subjects will appear here."
         />
       ) : (
         <div className="record-grid">
-          {faculty.map((fac) => {
+          {faculty.map((fac) => (
+            <article className="record-card" key={String(fac.id)}>
+              <div className="record-card-top">
+                <span className="record-avatar">{String(fac.name).slice(0, 1).toUpperCase()}</span>
+                {Boolean(fac.is_hod) && <span className="badge">Department Head</span>}
+              </div>
+              <h3>{String(fac.name)}</h3>
+              <dl>
+                <div>
+                  <dt>Subject taught</dt>
+                  <dd>{String(fac.subject)}</dd>
+                </div>
+                <div>
+                  <dt>Cabin / Office</dt>
+                  <dd>{String(fac.cabin)}</dd>
+                </div>
+                <div>
+                  <dt>Official Email</dt>
+                  <dd>{fac.email && fac.email !== '—' ? <a href={`mailto:${String(fac.email)}`}>{String(fac.email)}</a> : '—'}</dd>
+                </div>
+                <div>
+                  <dt>Official Phone</dt>
+                  <dd>{String(fac.phone || '—')}</dd>
+                </div>
+                <div>
+                  <dt>Office Hours</dt>
+                  <dd>{String(fac.office_hours || '—')}</dd>
+                </div>
+              </dl>
+            </article>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+// --------------------------------------------------------------------
+// SECTION B3b: STUDENT FACULTY AVAILABILITY (All Faculty + HOD Cabin Status)
+// --------------------------------------------------------------------
+function StudentFacultyAvailabilityPage() {
+  const [state, setState] = useState<LoadState<RecordItem[]>>({ loading: true, error: '', data: [] });
+  const [search, setSearch] = useState('');
+
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setState((s) => ({ ...s, loading: true, error: '' }));
+    try {
+      const res = await api.get<{ faculty: RecordItem[] }>('/student/faculty-availability');
+      setState({ loading: false, error: '', data: recordsFrom(res) });
+    } catch (err) {
+      if (!silent) {
+        setState({ loading: false, error: err instanceof Error ? err.message : 'Unable to load faculty availability.', data: [] });
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const channel = supabase
+      .channel('student:faculty-availability')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'availability_updates' }, () => {
+        void load(true);
+      })
+      .subscribe();
+    const onFocus = () => void load(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      void supabase.removeChannel(channel);
+    };
+  }, [load]);
+
+  const q = search.trim().toLowerCase();
+  const filtered = q
+    ? state.data.filter((f) => {
+        const baseMatch = [f.name, f.designation, f.cabin, f.email, f.phone, f.hod_cabin_status]
+          .some((v) => v !== null && v !== undefined && String(v).toLowerCase().includes(q));
+        if (baseMatch) return true;
+        const fps = Array.isArray(f.free_periods) ? (f.free_periods as RecordItem[]) : [];
+        return fps.some((s) => `${s.day} ${s.status} ${s.note || ''}`.toLowerCase().includes(q));
+      })
+    : state.data;
+
+  return (
+    <>
+      <PageHeading
+        eyebrow="STUDENT ACADEMICS"
+        title="Faculty Availability"
+        description="View cabin locations, contact details, free period availability for all CSE faculty, and HOD cabin availability."
+        action={<button className="text-button" onClick={() => void load()}>Refresh ↻</button>}
+      />
+
+      <div className="dashboard-search" style={{ marginBottom: 16 }}>
+        <input
+          type="search"
+          aria-label="Filter faculty availability"
+          placeholder="Search by faculty name, cabin, status (e.g. In cabin, Open), or day..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        {search && (
+          <button type="button" className="text-button" onClick={() => setSearch('')}>
+            Clear ✕
+          </button>
+        )}
+      </div>
+
+      {state.loading ? (
+        <LoadingState label="Loading faculty availability…" />
+      ) : state.error ? (
+        <InlineError message={state.error} retry={() => void load()} />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          icon="⏱"
+          title={q ? 'No matching faculty found' : 'No faculty records available'}
+          message={q ? `No faculty matched “${search.trim()}”.` : 'Faculty directory and availability updates will appear here.'}
+        />
+      ) : (
+        <div className="record-grid">
+          {filtered.map((fac) => {
+            const isHod = Boolean(fac.is_hod);
             const freePeriods = Array.isArray(fac.free_periods) ? (fac.free_periods as RecordItem[]) : [];
+            const hodStatus = String(fac.hod_cabin_status || 'Not available in cabin');
+            const isInCabin = hodStatus === 'In cabin';
+
             return (
               <article className="record-card" key={String(fac.id)}>
                 <div className="record-card-top">
-                  <span className="record-avatar">{String(fac.name).slice(0, 1).toUpperCase()}</span>
-                  {Boolean(fac.is_hod) && <span className="badge">Department Head</span>}
+                  <span className="record-avatar">{String(fac.name || 'F').slice(0, 1).toUpperCase()}</span>
+                  {isHod ? (
+                    <span className="badge badge-accent">Head of Department</span>
+                  ) : (
+                    <span className="badge">{String(fac.designation || 'Faculty')}</span>
+                  )}
                 </div>
                 <h3>{String(fac.name)}</h3>
                 <dl>
                   <div>
-                    <dt>Subject taught</dt>
-                    <dd>{String(fac.subject)}</dd>
-                  </div>
-                  <div>
                     <dt>Cabin / Office</dt>
-                    <dd>{String(fac.cabin)}</dd>
+                    <dd>{String(fac.cabin || '—')}</dd>
                   </div>
                   <div>
-                    <dt>Official contact</dt>
-                    <dd>{String(fac.email || fac.phone || 'Available via cabin')}</dd>
+                    <dt>Official Email</dt>
+                    <dd>{fac.email && fac.email !== '—' ? <a href={`mailto:${String(fac.email)}`}>{String(fac.email)}</a> : '—'}</dd>
+                  </div>
+                  <div>
+                    <dt>Official Phone</dt>
+                    <dd>{String(fac.phone || '—')}</dd>
+                  </div>
+                  <div>
+                    <dt>Office Hours</dt>
+                    <dd>{String(fac.office_hours || '—')}</dd>
                   </div>
                 </dl>
 
-                <FreePeriodsPreview isHod={Boolean(fac.is_hod)} freePeriods={freePeriods} />
+                {isHod ? (
+                  <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <span className="muted" style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        Cabin Status
+                      </span>
+                      <span className={isInCabin ? 'badge-open' : 'badge-neutral'}>
+                        {isInCabin ? 'In cabin' : 'Not available in cabin'}
+                      </span>
+                    </div>
+                    {fac.hod_cabin_note ? (
+                      <p className="muted" style={{ fontSize: 12, marginTop: 6, marginBottom: 0 }}>
+                        Note: {String(fac.hod_cabin_note)}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : (
+                  <FreePeriodsPreview isHod={false} freePeriods={freePeriods} />
+                )}
               </article>
             );
           })}
@@ -705,8 +866,6 @@ function FacultyInChargesPage() {
   const { batch_coordinators, other_in_charges } = state.data;
 
   const renderInChargeCard = (c: RecordItem, badgeText: string) => {
-    const freePeriods = Array.isArray(c.free_periods) ? (c.free_periods as RecordItem[]) : [];
-    const hasFaculty = Boolean(c.faculty_id && c.faculty_name !== 'Unassigned');
     return (
       <article className="record-card" key={String(c.id)}>
         <div className="record-card-top">
@@ -735,7 +894,6 @@ function FacultyInChargesPage() {
             <dd>{String(c.office_hours || '—')}</dd>
           </div>
         </dl>
-        {hasFaculty && <FreePeriodsPreview isHod={Boolean(c.is_hod)} freePeriods={freePeriods} />}
       </article>
     );
   };
@@ -745,7 +903,7 @@ function FacultyInChargesPage() {
       <PageHeading
         eyebrow="DEPARTMENT LEADERSHIP"
         title="Faculty In-Charges"
-        description="Assigned admission batch coordinators and departmental cell in-charges, with cabin locations, contact info, and free hours."
+        description="Assigned admission batch coordinators and departmental cell in-charges, with cabin locations and official contact info."
       />
 
       <section className="section-block">
@@ -1199,6 +1357,174 @@ function FacultyTimetablePage({ user: _user, isEmbedded = false }: { user?: User
   );
 }
 
+// Shared Change Password section for Student and Faculty Profile pages only
+function ChangePasswordSection({ user, onChanged }: { user: User; onChanged?: (changedAt: string) => void }) {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+
+  if (user.role !== 'student' && user.role !== 'faculty') return null;
+
+  const submitPasswordChange = async (e: FormEvent) => {
+    e.preventDefault();
+    setNotice('');
+    setError('');
+
+    if (!currentPassword) {
+      setError('Current password is required.');
+      return;
+    }
+    if (newPassword.length < 6) {
+      setError('New password must be at least 6 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError('New password and confirmation do not match.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await api.post<{ ok: boolean; changed_at: string; tracking_warning?: string }>('/auth/change-password', {
+        currentPassword,
+        newPassword,
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setNotice(
+        res.tracking_warning
+          ? `Password changed successfully. (${res.tracking_warning})`
+          : 'Password changed successfully. Use your new password next time you sign in.',
+      );
+      onChanged?.(res.changed_at);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to change password.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="record-card" style={{ marginTop: 20 }}>
+      <h2>Change Password</h2>
+      <p className="muted" style={{ fontSize: 12, marginBottom: 14 }}>
+        Update your login password. Requires your current password for verification.
+      </p>
+
+      {notice && <div className="notice" role="status">{notice}</div>}
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
+
+      <form onSubmit={submitPasswordChange} className="form-grid">
+        <label className="field-wide">
+          Current password
+          <input
+            type="password"
+            required
+            autoComplete="current-password"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            placeholder="Enter current password"
+          />
+        </label>
+        <label>
+          New password (min 6 characters)
+          <input
+            type="password"
+            required
+            minLength={6}
+            autoComplete="new-password"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="Enter new password"
+          />
+        </label>
+        <label>
+          Confirm new password
+          <input
+            type="password"
+            required
+            minLength={6}
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            placeholder="Re-enter new password"
+          />
+        </label>
+        <button className="button button-primary" disabled={busy} style={{ gridColumn: '1 / -1' }}>
+          {busy ? 'Updating password…' : 'Update password'}
+        </button>
+      </form>
+    </section>
+  );
+}
+
+// STUDENT: Own Profile & Password Management
+function StudentProfilePage({ user }: { user: User }) {
+  const [data, setData] = useState<{ user: User; student: RecordItem | null } | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.get<{ user: User; student: RecordItem | null }>('/student/my-profile');
+      setData(res);
+    } catch {
+      setData({ user, student: null });
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  if (loading) return <LoadingState label="Loading your profile…" />;
+
+  const stu = data?.student;
+  const profileUser = data?.user || user;
+  const batchText = stu?.batch
+    ? `${String(stu.batch)} Batch${stu.year_label && stu.year_label !== '—' ? ` · ${String(stu.year_label)}` : ''}`
+    : String(stu?.year_label || '—');
+
+  return (
+    <>
+      <PageHeading
+        eyebrow="STUDENT ACCOUNT"
+        title="My Profile"
+        description="View your registered academic details and update your account password."
+      />
+
+      <div className="faculty-profile-grid">
+        <section className="record-card">
+          <h2>Student Information</h2>
+          <dl>
+            <div><dt>Full name</dt><dd>{profileUser.display_name}</dd></div>
+            <div><dt>Institutional email</dt><dd>{profileUser.email}</dd></div>
+            <div><dt>Register number</dt><dd>{String(stu?.register_number || '—')}</dd></div>
+            <div><dt>Class code</dt><dd>{String(stu?.class_code || stu?.section || '—')}</dd></div>
+            <div><dt>Batch & year</dt><dd>{batchText}</dd></div>
+            <div>
+              <dt>Password status</dt>
+              <dd>
+                {profileUser.last_password_changed_at
+                  ? `Changed by user on ${new Date(profileUser.last_password_changed_at).toLocaleDateString()}`
+                  : 'Initial / set by admin'}
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        <div>
+          <ChangePasswordSection user={profileUser} onChanged={() => void load()} />
+        </div>
+      </div>
+    </>
+  );
+}
+
 // FACULTY / HOD: Profile & Responsibilities
 function FacultyProfilePage({ user }: { user: User }) {
   const [profile, setProfile] = useState<RecordItem | null>(null);
@@ -1314,6 +1640,8 @@ function FacultyProfilePage({ user }: { user: User }) {
           )}
         </section>
       </div>
+
+      {user.role === 'faculty' && <ChangePasswordSection user={user} />}
 
       {user.role === 'hod' && (
         <div style={{ marginTop: 28 }}>
@@ -2614,7 +2942,9 @@ function AdminDirectoryPage() {
   const [previewRows, setPreviewRows] = useState<Array<{ rowNum: number; data: Record<string, any>; errors: string[]; isValid: boolean }>>([]);
   const [importBusy, setImportBusy] = useState(false);
 
-  // Single add state - Faculty
+  // Single add state - Faculty / Staff / Admin
+  const [facRole, setFacRole] = useState<'faculty' | 'hod' | 'admin'>('faculty');
+  const [facId, setFacId] = useState('');
   const [facAliasOrEmail, setFacAliasOrEmail] = useState('');
   const [facName, setFacName] = useState('');
   const [facDesignation, setFacDesignation] = useState('');
@@ -2677,8 +3007,50 @@ function AdminDirectoryPage() {
         return;
       }
 
+      // Strict schema validation on CSV/Excel header columns before row parsing
+      const headerKeys = new Set(
+        Object.keys(rawRows[0]).map((k) => k.toLowerCase().trim().replace(/[^a-z0-9_]/g, '_')),
+      );
+
+      if (tab === 'faculty') {
+        const hasFacCodeCol = ['faculty_id', 'faculty_code', 'staff_id', 'id'].some((k) => headerKeys.has(k));
+        const hasFacIdCol = ['alias_or_email', 'alias', 'faculty_alias', 'email', 'official_email'].some((k) => headerKeys.has(k));
+        const hasFacNameCol = ['display_name', 'name', 'full_name', 'faculty_name', 'staff_name'].some((k) => headerKeys.has(k));
+        const hasStudentOnlyCols = ['register_number', 'reg_no', 'reg_number', 'roll_number', 'roll_no'].some((k) => headerKeys.has(k));
+        if (hasStudentOnlyCols) {
+          setError('Schema mismatch: this file looks like a Student CSV (contains register_number/roll_no). Switch to Student Directory or upload a Faculty CSV with: faculty_id, alias_or_email, display_name, designation, cabin, phone, office_hours.');
+          setPreviewRows([]);
+          return;
+        }
+        if (!hasFacCodeCol || !hasFacIdCol || !hasFacNameCol) {
+          setError(
+            `Invalid Faculty CSV schema. Expected columns: faculty_id, alias_or_email (or email/alias), and display_name (or name). Found: ${Array.from(headerKeys).join(', ') || 'none'}.`,
+          );
+          setPreviewRows([]);
+          return;
+        }
+      } else {
+        const hasRegCol = ['register_number', 'reg_no', 'reg_number', 'student_id', 'roll_number', 'roll_no'].some((k) => headerKeys.has(k));
+        const hasStuNameCol = ['name', 'student_name', 'display_name', 'full_name'].some((k) => headerKeys.has(k));
+        const hasClassCol = ['class_code', 'class', 'section', 'sec'].some((k) => headerKeys.has(k));
+        const hasFacultyOnlyCols = ['alias_or_email', 'faculty_alias', 'cabin', 'office_hours'].some((k) => headerKeys.has(k));
+        if (hasFacultyOnlyCols) {
+          setError('Schema mismatch: this file looks like a Faculty CSV (contains alias_or_email/cabin/office_hours). Switch to Faculty Directory or upload a Student CSV with: register_number, name, class_code.');
+          setPreviewRows([]);
+          return;
+        }
+        if (!hasRegCol || !hasStuNameCol || !hasClassCol) {
+          setError(
+            `Invalid Student CSV schema. Required columns: register_number, name, class_code. Found: ${Array.from(headerKeys).join(', ') || 'none'}.`,
+          );
+          setPreviewRows([]);
+          return;
+        }
+      }
+
       const parsedList: Array<{ rowNum: number; data: Record<string, any>; errors: string[]; isValid: boolean }> = [];
       const seenUnique = new Set<string>();
+      const seenFacIds = new Set<string>();
 
       if (tab === 'faculty') {
         rawRows.forEach((r, idx) => {
@@ -2689,7 +3061,8 @@ function AdminDirectoryPage() {
             norm[cleanKey] = String(v ?? '').trim();
           });
 
-          const aliasOrEmail = (norm['alias_or_email'] || norm['alias'] || norm['faculty_alias'] || norm['email'] || norm['official_email'] || norm['faculty_id'] || '').trim().toLowerCase();
+          const facultyId = (norm['faculty_id'] || norm['faculty_code'] || norm['staff_id'] || norm['id'] || '').trim();
+          const aliasOrEmail = (norm['alias_or_email'] || norm['alias'] || norm['faculty_alias'] || norm['email'] || norm['official_email'] || '').trim().toLowerCase();
           const displayName = norm['display_name'] || norm['name'] || norm['full_name'] || norm['faculty_name'] || norm['staff_name'] || '';
           const designation = norm['designation'] || norm['title'] || norm['role'] || 'Faculty';
           const cabin = norm['cabin'] || norm['office'] || norm['room'] || norm['cabin_number'] || '';
@@ -2697,21 +3070,45 @@ function AdminDirectoryPage() {
           const officeHours = norm['office_hours'] || norm['visiting_hours'] || '';
 
           const errors: string[] = [];
-          if (!aliasOrEmail) errors.push('Missing alias or email');
+          if (!facultyId) {
+            errors.push('Missing faculty_id');
+          } else {
+            if (/\s/.test(facultyId) || !/^[A-Za-z0-9_-]+$/.test(facultyId)) {
+              errors.push('faculty_id cannot contain spaces or special characters');
+            }
+            if (facultyId.length < 6) {
+              errors.push('faculty_id must be at least 6 characters (used as initial password)');
+            }
+            const facIdKey = facultyId.toLowerCase();
+            if (seenFacIds.has(facIdKey)) {
+              errors.push(`Duplicate faculty_id in file: ${facultyId}`);
+            } else {
+              seenFacIds.add(facIdKey);
+            }
+          }
+          if (!aliasOrEmail) {
+            errors.push('Missing alias or email');
+          } else if (/\s/.test(aliasOrEmail)) {
+            errors.push('Alias/email cannot contain spaces');
+          } else if (aliasOrEmail.includes('@')) {
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(aliasOrEmail)) errors.push('Invalid email format');
+          } else if (!/^[a-z0-9._-]+$/i.test(aliasOrEmail)) {
+            errors.push('Alias may only use letters, digits, dots, underscores, or hyphens');
+          }
           if (!displayName) errors.push('Missing display name');
 
-          const uniqueKey = aliasOrEmail.toLowerCase();
-          if (uniqueKey) {
-            if (seenUnique.has(uniqueKey)) {
+          const resolvedEmail = aliasOrEmail.includes('@') ? aliasOrEmail : (aliasOrEmail ? `${aliasOrEmail}@kare.ac.in` : '');
+          if (resolvedEmail) {
+            if (seenUnique.has(resolvedEmail)) {
               errors.push(`Duplicate alias/email in file: ${aliasOrEmail}`);
             } else {
-              seenUnique.add(uniqueKey);
+              seenUnique.add(resolvedEmail);
             }
           }
 
           parsedList.push({
             rowNum,
-            data: { alias_or_email: aliasOrEmail, display_name: displayName, designation, cabin, phone, office_hours: officeHours },
+            data: { faculty_id: facultyId, alias_or_email: aliasOrEmail, display_name: displayName, designation, cabin, phone, office_hours: officeHours },
             errors,
             isValid: errors.length === 0,
           });
@@ -2728,19 +3125,37 @@ function AdminDirectoryPage() {
 
           const regNo = norm['register_number'] || norm['reg_no'] || norm['reg_number'] || norm['student_id'] || norm['roll_number'] || norm['roll_no'] || '';
           const name = norm['name'] || norm['student_name'] || norm['display_name'] || norm['full_name'] || '';
-          const classCode = (norm['class_code'] || norm['class'] || norm['section'] || '').toUpperCase();
+          const classCode = (norm['class_code'] || norm['class'] || norm['section'] || norm['sec'] || '').toUpperCase();
+          const suppliedEmail = (norm['email'] || norm['student_email'] || norm['mail'] || '').trim().toLowerCase();
           const batch = extractBatchFromClassCode(classCode);
           const graduated = batch ? isBatchGraduated(batch) : false;
           const derivedYear = batch ? calculateYearFromBatch(batch) : null;
-          const fallbackYearStr = norm['year'] || norm['academic_year'] || '';
-          const fallbackYear = fallbackYearStr ? parseInt(fallbackYearStr, 10) : NaN;
-          const yearNum = graduated ? null : (derivedYear ?? (isNaN(fallbackYear) ? null : fallbackYear));
+          const yearNum = graduated ? null : derivedYear;
 
           const errors: string[] = [];
-          if (!regNo) errors.push('Missing register_number');
+          if (!regNo) {
+            errors.push('Missing register_number');
+          } else {
+            if (/\s/.test(regNo) || !/^[A-Za-z0-9_-]+$/.test(regNo)) {
+              errors.push('register_number cannot contain spaces or special characters');
+            }
+            if (regNo.length < 6) {
+              errors.push('register_number must be at least 6 characters (used as initial password)');
+            }
+          }
           if (!name) errors.push('Missing student name');
-          if (!classCode) errors.push('Missing class_code');
-          if (!graduated && (yearNum === null || yearNum < 1)) errors.push('Cannot derive batch/year from class_code (expected e.g. 24S01)');
+          if (!classCode) {
+            errors.push('Missing class_code');
+          } else if (!/^[0-9]{2}[A-Za-z0-9]+$/.test(classCode)) {
+            errors.push('Invalid class_code format (expected batch prefix e.g. 24S01)');
+          } else if (!graduated && (yearNum === null || yearNum < 1)) {
+            errors.push('Cannot derive batch/year from class_code (expected e.g. 24S01)');
+          }
+
+          const expectedEmail = regNo ? `${regNo.toLowerCase()}@kare.ac.in` : '';
+          if (suppliedEmail && expectedEmail && suppliedEmail !== expectedEmail) {
+            errors.push(`Email "${suppliedEmail}" does not match ${expectedEmail}`);
+          }
 
           const uniqueKey = regNo.toLowerCase();
           if (uniqueKey) {
@@ -2761,7 +3176,7 @@ function AdminDirectoryPage() {
               is_graduated: graduated,
               year: yearNum,
               year_label: graduated ? 'Graduated' : (yearNum ? formatOrdinalYear(yearNum) : '—'),
-              email: `${regNo.toLowerCase()}@kare.ac.in`,
+              email: expectedEmail,
             },
             errors,
             isValid: errors.length === 0,
@@ -2791,7 +3206,7 @@ function AdminDirectoryPage() {
       const endpoint = tab === 'faculty' ? '/bulk-import/faculty' : '/bulk-import/students';
       const res = await api.post<{
         count: number;
-        reusedCount?: number;
+        skippedCount?: number;
         credentials?: Array<{ email: string; password: string; role: string }>;
         rowErrors?: Array<{ email: string; error: string }>;
         auth_warning?: string;
@@ -2804,17 +3219,24 @@ function AdminDirectoryPage() {
       if (res.count > 0 && rowErrors.length === 0 && !res.auth_warning) {
         setNotice(
           tab === 'faculty'
-            ? `Successfully imported ${res.count} faculty record(s).`
-            : `Successfully imported ${res.count} student record(s) (email: {reg}@kare.ac.in).`,
+            ? `Successfully imported ${res.count} faculty record(s) with confirmed logins.`
+            : `Successfully imported ${res.count} student record(s) (email: {reg}@kare.ac.in, initial password: {reg}).`,
         );
         setPreviewRows([]);
         setBulkFile(null);
         setPanelMode('none');
       } else if (res.count > 0) {
-        setNotice(`Imported ${res.count} record(s)${res.reusedCount ? ` (${res.reusedCount} reused existing Auth)` : ''}. ${rowErrors.length} row(s) had errors.`);
+        setNotice(
+          `Created ${res.count} new account(s). ${res.skippedCount ? `${res.skippedCount} already-existing account(s) ignored.` : `${rowErrors.length} row(s) skipped/errored.`}`,
+        );
+        setPreviewRows([]);
+        setBulkFile(null);
+        setPanelMode('none');
         if (res.auth_warning) setError(res.auth_warning);
+      } else if (res.skippedCount && res.skippedCount > 0 && !res.auth_warning) {
+        setNotice(`0 new accounts created — all ${res.skippedCount} row(s) already existed and were ignored.`);
       } else {
-        setError(res.auth_warning || 'No records were imported. Check the row errors below.');
+        setError(res.auth_warning || 'No records were imported. Check the row details below.');
       }
       await load();
     } catch (err) {
@@ -2826,32 +3248,45 @@ function AdminDirectoryPage() {
 
   const submitSingleFaculty = async (e: FormEvent) => {
     e.preventDefault();
-    setSingleBusy(true);
     setNotice('');
     setError('');
     setBulkRowErrors([]);
     setCreatedCredentials([]);
     const normalizedAliasOrEmail = facAliasOrEmail.trim().toLowerCase();
+    const normalizedFacId = facId.trim();
+    if (facRole !== 'admin') {
+      if (!normalizedFacId || /\s/.test(normalizedFacId) || !/^[A-Za-z0-9_-]+$/.test(normalizedFacId)) {
+        setError('Faculty ID is required and cannot contain spaces or special characters.');
+        return;
+      }
+      if (normalizedFacId.length < 6) {
+        setError('Faculty ID must be at least 6 characters (used as initial password).');
+        return;
+      }
+    }
+    setSingleBusy(true);
     try {
       const res = await api.post<{ credentials?: Array<{ email: string; password: string; role: string }>; auth_warning?: string }>('/faculty', {
+        faculty_id: facRole === 'admin' ? undefined : normalizedFacId,
         alias_or_email: normalizedAliasOrEmail,
         display_name: facName.trim(),
-        designation: facDesignation.trim() || 'Faculty',
-        cabin: facCabin.trim(),
-        phone: facPhone.trim(),
-        office_hours: facOfficeHours.trim(),
+        role: facRole,
+        designation: facRole === 'admin' ? 'Administrator' : (facDesignation.trim() || (facRole === 'hod' ? 'Head of Department' : 'Faculty')),
+        cabin: facRole === 'admin' ? '' : facCabin.trim(),
+        phone: facRole === 'admin' ? '' : facPhone.trim(),
+        office_hours: facRole === 'admin' ? '' : facOfficeHours.trim(),
       });
       if (res.credentials?.length) setCreatedCredentials(res.credentials);
       if (res.auth_warning || !res.credentials?.length) {
-        setError(res.auth_warning || 'Auth login was not provisioned for this faculty record.');
+        setError(res.auth_warning || 'Auth login was not provisioned for this account.');
         return;
       }
-      setNotice(`Faculty record "${facName.trim()}" and confirmed login provisioned.`);
-      setFacAliasOrEmail(''); setFacName(''); setFacDesignation(''); setFacCabin(''); setFacPhone(''); setFacOfficeHours('');
+      setNotice(`${facRole === 'admin' ? 'Administrator' : facRole === 'hod' ? 'HOD' : 'Faculty'} account "${facName.trim()}" and confirmed login provisioned.`);
+      setFacRole('faculty'); setFacId(''); setFacAliasOrEmail(''); setFacName(''); setFacDesignation(''); setFacCabin(''); setFacPhone(''); setFacOfficeHours('');
       setPanelMode('none');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create faculty record.');
+      setError(err instanceof Error ? err.message : 'Failed to create account.');
     } finally {
       setSingleBusy(false);
     }
@@ -2859,14 +3294,22 @@ function AdminDirectoryPage() {
 
   const submitSingleStudent = async (e: FormEvent) => {
     e.preventDefault();
-    setSingleBusy(true);
     setNotice('');
     setError('');
     setBulkRowErrors([]);
     setCreatedCredentials([]);
     const normalizedRegNo = stuRegNo.trim();
+    const normalizedClassCode = stuClassCode.trim().toUpperCase();
+    if (!normalizedRegNo || /\s/.test(normalizedRegNo) || normalizedRegNo.length < 6) {
+      setError('Register number must be at least 6 characters with no spaces (used as initial password).');
+      return;
+    }
+    if (!/^[0-9]{2}[A-Za-z0-9]+$/.test(normalizedClassCode)) {
+      setError('Class code must start with a 2-digit admission batch (e.g. 24S01).');
+      return;
+    }
+    setSingleBusy(true);
     try {
-      const normalizedClassCode = stuClassCode.trim().toUpperCase();
       const batch = extractBatchFromClassCode(normalizedClassCode);
       const graduated = batch ? isBatchGraduated(batch) : false;
       const calculatedYear = graduated ? null : (batch ? calculateYearFromBatch(batch) : (parseInt(stuYear, 10) || 1));
@@ -2954,7 +3397,7 @@ function AdminDirectoryPage() {
               className={`button ${panelMode === 'bulk' ? 'button-outline' : 'button-primary'}`}
               onClick={() => setPanelMode((m) => (m === 'bulk' ? 'none' : 'bulk'))}
             >
-              {panelMode === 'bulk' ? '✕ Close Import' : '📥 Upload CSV/Excel'}
+              {panelMode === 'bulk' ? '✕ Close Import' : 'Upload CSV/Excel'}
             </button>
             <button
               className="button button-outline"
@@ -2971,7 +3414,7 @@ function AdminDirectoryPage() {
       {bulkRowErrors.length > 0 && (
         <section className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-            <strong>Per-Row Import Errors ({bulkRowErrors.length})</strong>
+            <strong>Skipped / Already-Existing & Row Errors ({bulkRowErrors.length})</strong>
             <button type="button" className="text-button" onClick={() => setBulkRowErrors([])}>Dismiss ✕</button>
           </div>
           <ul style={{ margin: 0, paddingLeft: 18 }}>
@@ -2988,7 +3431,25 @@ function AdminDirectoryPage() {
               <p className="eyebrow">PROVISIONED LOGIN CREDENTIALS</p>
               <h3>New Confirmed Auth Accounts ({createdCredentials.length})</h3>
             </div>
-            <button type="button" className="text-button" onClick={() => setCreatedCredentials([])}>Dismiss ✕</button>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  const csv = ['email,role,initial_password', ...createdCredentials.map((c) => `"${c.email}","${c.role}","${c.password.replace(/"/g, '""')}"`)].join('\n');
+                  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'campus-connect-credentials.csv';
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+              >
+                Download CSV ↓
+              </button>
+              <button type="button" className="text-button" onClick={() => setCreatedCredentials([])}>Dismiss ✕</button>
+            </div>
           </div>
           <div className="table-wrap" style={{ maxHeight: 220, overflowY: 'auto' }}>
             <table>
@@ -3053,7 +3514,7 @@ function AdminDirectoryPage() {
             <h2>Upload {tab === 'faculty' ? 'Faculty' : 'Student'} Data (.csv or .xlsx)</h2>
             <p className="muted">
               {tab === 'faculty'
-                ? 'Expected columns: alias or email, display name, designation, cabin, phone, office hours.'
+                ? 'Expected columns: faculty_id, alias_or_email, display_name, designation, cabin, phone, office_hours (initial password = faculty_id, min 6 chars).'
                 : 'Expected columns: register_number, name, class_code. Batch and current year are calculated from class_code (e.g. 24S01 = 2024 batch); emails default to {register_number}@kare.ac.in.'}
             </p>
           </div>
@@ -3110,6 +3571,7 @@ function AdminDirectoryPage() {
                       <th>Status</th>
                       {tab === 'faculty' ? (
                         <>
+                          <th>Faculty ID</th>
                           <th>Alias / Email</th>
                           <th>Display Name</th>
                           <th>Designation</th>
@@ -3141,6 +3603,7 @@ function AdminDirectoryPage() {
                         </td>
                         {tab === 'faculty' ? (
                           <>
+                            <td><b>{r.data.faculty_id || '—'}</b></td>
                             <td>{r.data.alias_or_email || '—'}</td>
                             <td>{r.data.display_name || '—'}</td>
                             <td>{r.data.designation || '—'}</td>
@@ -3172,17 +3635,38 @@ function AdminDirectoryPage() {
         <section className="upload-panel" style={{ marginBottom: 24 }}>
           <div>
             <p className="eyebrow">SINGLE RECORD ADDITION</p>
-            <h2>Add Single {tab === 'faculty' ? 'Faculty Member' : 'Student'}</h2>
-            <p className="muted">One-off addition for individual updates and adjustments.</p>
+            <h2>Add Single {tab === 'faculty' ? 'Staff / Authorized Account' : 'Student'}</h2>
+            <p className="muted">Automatically generates confirmed @kare.ac.in login credentials.</p>
           </div>
 
           {tab === 'faculty' ? (
             <form onSubmit={submitSingleFaculty} className="form-grid">
               <label>
+                Account Role *
+                <select value={facRole} onChange={(e) => setFacRole(e.target.value as 'faculty' | 'hod' | 'admin')}>
+                  <option value="faculty">Faculty</option>
+                  <option value="hod">HOD / Department Head</option>
+                  <option value="admin">Administrator</option>
+                </select>
+              </label>
+              {facRole !== 'admin' && (
+                <label>
+                  Faculty ID (min 6 chars, also initial password) *
+                  <input
+                    required
+                    minLength={6}
+                    placeholder="e.g. FAC_101"
+                    value={facId}
+                    onChange={(e) => setFacId(e.target.value)}
+                    onBlur={(e) => setFacId(e.target.value.trim())}
+                  />
+                </label>
+              )}
+              <label>
                 Alias or Email *
                 <input
                   required
-                  placeholder="e.g. faculty1 or faculty1@kare.ac.in"
+                  placeholder={facRole === 'admin' ? 'e.g. admin2 or admin2@kare.ac.in' : 'e.g. faculty1 or faculty1@kare.ac.in'}
                   value={facAliasOrEmail}
                   onChange={(e) => setFacAliasOrEmail(e.target.value)}
                   onBlur={(e) => setFacAliasOrEmail(e.target.value.trim().toLowerCase())}
@@ -3197,50 +3681,76 @@ function AdminDirectoryPage() {
                   onChange={(e) => setFacName(e.target.value)}
                 />
               </label>
-              <label>
-                Designation
-                <input
-                  placeholder="e.g. Professor & HoD"
-                  value={facDesignation}
-                  onChange={(e) => setFacDesignation(e.target.value)}
-                />
-              </label>
-              <label>
-                Cabin Location
-                <input
-                  placeholder="e.g. Tech Block 304"
-                  value={facCabin}
-                  onChange={(e) => setFacCabin(e.target.value)}
-                />
-              </label>
-              <label>
-                Phone Number
-                <input
-                  placeholder="e.g. +91 9876543210"
-                  value={facPhone}
-                  onChange={(e) => setFacPhone(e.target.value)}
-                />
-              </label>
-              <label>
-                Office Hours
-                <input
-                  placeholder="e.g. Mon/Wed 2-4 PM"
-                  value={facOfficeHours}
-                  onChange={(e) => setFacOfficeHours(e.target.value)}
-                />
-              </label>
+              {facRole !== 'admin' && (
+                <>
+                  <label>
+                    Designation
+                    <input
+                      placeholder={facRole === 'hod' ? 'Head of Department' : 'e.g. Assistant Professor'}
+                      value={facDesignation}
+                      onChange={(e) => setFacDesignation(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Cabin Location
+                    <input
+                      placeholder="e.g. Tech Block 304"
+                      value={facCabin}
+                      onChange={(e) => setFacCabin(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Phone Number
+                    <input
+                      placeholder="e.g. +91 9876543210"
+                      value={facPhone}
+                      onChange={(e) => setFacPhone(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Office Hours
+                    <input
+                      placeholder="e.g. Mon/Wed 2-4 PM"
+                      value={facOfficeHours}
+                      onChange={(e) => setFacOfficeHours(e.target.value)}
+                    />
+                  </label>
+                </>
+              )}
+              <div style={{ gridColumn: '1 / -1', background: 'var(--bg-secondary)', padding: '10px 14px', borderRadius: 6, fontSize: 13, border: '1px solid var(--border)' }}>
+                <b>Auto-Generated Credentials:</b>
+                <div style={{ marginTop: 4 }}>
+                  Email:{' '}
+                  <code>
+                    {facAliasOrEmail.trim()
+                      ? (facAliasOrEmail.trim().includes('@')
+                        ? facAliasOrEmail.trim().toLowerCase()
+                        : `${facAliasOrEmail.trim().toLowerCase()}@kare.ac.in`)
+                      : '—'}
+                  </code>
+                </div>
+                <div>
+                  Initial Password:{' '}
+                  <code>
+                    {facRole === 'admin'
+                      ? 'Auto-generated secure password (shown after creation)'
+                      : (facId.trim() || 'Enter Faculty ID (min 6 chars)')}
+                  </code>
+                </div>
+              </div>
               <div style={{ gridColumn: '1 / -1', marginTop: 10 }}>
                 <button className="button button-primary" disabled={singleBusy}>
-                  {singleBusy ? 'Saving…' : 'Save Faculty Record'}
+                  {singleBusy ? 'Saving…' : 'Create Account & Save Record'}
                 </button>
               </div>
             </form>
           ) : (
             <form onSubmit={submitSingleStudent} className="form-grid">
               <label>
-                Register Number (Roll Number) *
+                Register Number (Roll Number, min 6 chars) *
                 <input
                   required
+                  minLength={6}
                   placeholder="e.g. 99240040112"
                   value={stuRegNo}
                   onChange={(e) => setStuRegNo(e.target.value)}
@@ -3279,7 +3789,7 @@ function AdminDirectoryPage() {
               </div>
               <div style={{ gridColumn: '1 / -1', marginTop: 10 }}>
                 <button className="button button-primary" disabled={singleBusy}>
-                  {singleBusy ? 'Saving…' : 'Save Student Record'}
+                  {singleBusy ? 'Saving…' : 'Create Account & Save Student Record'}
                 </button>
               </div>
             </form>
@@ -3316,7 +3826,7 @@ function AdminDirectoryPage() {
                   className="button button-outline button-small"
                   onClick={() => openFacultyEdit(f)}
                 >
-                  ✏️ Edit Cabin & Details
+                  Edit Cabin & Details
                 </button>
               </div>
             </article>
@@ -3735,16 +4245,43 @@ function SearchPage({ user }: { user: User }) {
   const [query, setQuery] = useState(initialQuery);
   const [submitted, setSubmitted] = useState(initialQuery);
   const [results, setResults] = useState<LoadState<RecordItem[]>>({ loading: false, error: '', data: [] });
+
+  type ChatMessage = {
+    id: string;
+    role: 'assistant' | 'user';
+    text: string;
+    sources?: RecordItem[];
+    error?: boolean;
+  };
+
+  const welcomeMessage: ChatMessage = {
+    id: 'welcome',
+    role: 'assistant',
+    text: 'Hi! Ask me about CSE faculty cabins, batch coordinators, official procedures, or documents. Answers use verified department records.',
+  };
+
+  const [chatOpen, setChatOpen] = useState(() => searchParams.get('assistant') === '1');
   const [question, setQuestion] = useState('');
-  const [answer, setAnswer] = useState('');
-  const [sources, setSources] = useState<RecordItem[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([welcomeMessage]);
   const [chatBusy, setChatBusy] = useState(false);
-  const [chatError, setChatError] = useState('');
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   // Selected faculty for detailed profile + availability view
   const [selectedFaculty, setSelectedFaculty] = useState<RecordItem | null>(null);
   const [loadingFaculty, setLoadingFaculty] = useState(false);
   const [facultyError, setFacultyError] = useState('');
+
+  useEffect(() => {
+    if (searchParams.get('assistant') === '1') {
+      setChatOpen(true);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (chatOpen) {
+      messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
+    }
+  }, [chatOpen, messages, chatBusy]);
 
   useEffect(() => {
     if (!initialQuery) return;
@@ -3762,34 +4299,96 @@ function SearchPage({ user }: { user: User }) {
     setSearchParams({ q: query.trim() });
   };
 
-  const openFacultyProfile = async (facultyId: string) => {
-    setLoadingFaculty(true);
+  const openFacultyProfile = useCallback(async (facultyId: string, silent = false) => {
+    if (!silent) setLoadingFaculty(true);
     setFacultyError('');
     try {
       const res = await api.get<RecordItem>(`/faculty/${facultyId}/public-profile`);
       setSelectedFaculty(res);
     } catch (err) {
-      setFacultyError(err instanceof Error ? err.message : 'Unable to load faculty details.');
+      if (!silent) setFacultyError(err instanceof Error ? err.message : 'Unable to load faculty details.');
     } finally {
-      setLoadingFaculty(false);
+      if (!silent) setLoadingFaculty(false);
+    }
+  }, []);
+
+  const selectedFacId = selectedFaculty && !selectedFaculty.is_hod && selectedFaculty.id
+    ? String(selectedFaculty.id)
+    : null;
+
+  useEffect(() => {
+    if (!selectedFacId) return;
+    const channel = supabase
+      .channel(`search-availability-${selectedFacId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'availability_updates', filter: `faculty_id=eq.${selectedFacId}` },
+        () => {
+          void openFacultyProfile(selectedFacId, true);
+        },
+      )
+      .subscribe();
+
+    const onFocus = () => void openFacultyProfile(selectedFacId, true);
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      void supabase.removeChannel(channel);
+    };
+  }, [selectedFacId, openFacultyProfile]);
+
+  const sendChatMessage = async (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed || chatBusy) return;
+
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'user',
+      text: trimmed,
+    };
+
+    setMessages((prev) => [...prev, userMsg]);
+    setQuestion('');
+    setChatBusy(true);
+
+    try {
+      const res = await api.post<Record<string, unknown>>('/chat', { question: trimmed });
+      const answerText = typeof res.answer === 'string' ? res.answer : 'No direct answer available.';
+      const msgSources = recordsFrom(res.sources);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `assistant-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'assistant',
+          text: answerText,
+          sources: msgSources,
+        },
+      ]);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `error-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'assistant',
+          text: err instanceof Error ? err.message : 'Assistant unavailable.',
+          error: true,
+        },
+      ]);
+    } finally {
+      setChatBusy(false);
     }
   };
 
   const ask = async (e: FormEvent) => {
     e.preventDefault();
-    if (!question.trim()) return;
-    setChatBusy(true);
-    setChatError('');
-    setAnswer('');
-    setSources([]);
-    try {
-      const res = await api.post<Record<string, unknown>>('/chat', { question: question.trim() });
-      setAnswer(typeof res.answer === 'string' ? res.answer : 'No direct answer available.');
-      setSources(recordsFrom(res.sources));
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : 'Assistant unavailable.');
-    } finally {
-      setChatBusy(false);
+    await sendChatMessage(question);
+  };
+
+  const handleChatKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void sendChatMessage(question);
     }
   };
 
@@ -3799,106 +4398,177 @@ function SearchPage({ user }: { user: User }) {
         eyebrow="CSE KNOWLEDGE"
         title="Search & Campus Assistant"
         description="Search verified faculty by name or role (e.g. non-cgpa coordinator), procedures, and official documents."
+        action={
+          <button
+            type="button"
+            className={`button ${chatOpen ? 'button-outline' : 'button-primary'}`}
+            onClick={() => setChatOpen((prev) => !prev)}
+          >
+            <span>✳</span> {chatOpen ? 'Close Campus Assistant' : 'Campus Assistant'}
+          </button>
+        }
       />
 
       {facultyError && <div className="alert alert-error" role="alert">{facultyError}</div>}
       {loadingFaculty && <LoadingState label="Loading faculty profile and availability…" />}
 
-      <div className="discovery-grid">
-        <section className="discovery-panel">
-          <p className="eyebrow">DEPARTMENT SEARCH</p>
-          <h2>Find the right information</h2>
-          <p className="muted">
-            {user.role === 'student' && 'Search faculty by name or in-charge role (e.g. "non-cgpa coordinator"), view free periods, procedures, and forms.'}
-            {user.role === 'faculty' && 'Search faculty members by name or role, student roll numbers, and department procedures.'}
-          </p>
+      <section className="discovery-panel">
+        <p className="eyebrow">DEPARTMENT SEARCH</p>
+        <h2>Find the right information</h2>
+        <p className="muted">
+          {user.role === 'student' && 'Search faculty by name or in-charge role (e.g. "non-cgpa coordinator"), view free periods, procedures, and forms.'}
+          {user.role === 'faculty' && 'Search faculty members by name or role, student roll numbers, and department procedures.'}
+        </p>
 
-          <form className="search-form" onSubmit={search}>
-            <input
-              aria-label="Search departmental information"
-              placeholder="Search faculty name, role (e.g. non-cgpa coordinator), procedure..."
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <button className="button button-primary" disabled={!query.trim()}>Search <span>⌕</span></button>
-          </form>
+        <form className="search-form" onSubmit={search}>
+          <input
+            aria-label="Search departmental information"
+            placeholder="Search faculty name, role (e.g. non-cgpa coordinator), procedure..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <button className="button button-primary" disabled={!query.trim()}>Search <span>⌕</span></button>
+        </form>
 
-          {results.loading && <LoadingState label="Searching CSE information…" />}
-          {results.error && <InlineError message={results.error} />}
-          {submitted && !results.loading && !results.error && results.data.length === 0 && (
-            <EmptyState title="No verified matches found" message={`No results found for “${submitted}”. Try searching by faculty name, subject, or role.`} />
-          )}
+        {results.loading && <LoadingState label="Searching CSE information…" />}
+        {results.error && <InlineError message={results.error} />}
+        {submitted && !results.loading && !results.error && results.data.length === 0 && (
+          <EmptyState title="No verified matches found" message={`No results found for “${submitted}”. Try searching by faculty name, subject, or role.`} />
+        )}
 
-          {results.data.length > 0 && (
-            <div className="search-results">
-              <p className="eyebrow">{results.data.length} RESULT{results.data.length === 1 ? '' : 'S'}</p>
-              {results.data.map((r, i) => (
-                <article key={String(r.id ?? i)}>
-                  <span className="quick-icon">⌕</span>
-                  <div style={{ flex: 1 }}>
-                    <p className="eyebrow">{String(r.type ?? 'Record')}</p>
-                    <h3>{recordTitle(r)}</h3>
-                    <p>{String(r.detail ?? '')}</p>
-                    {r.type === 'faculty' && (
-                      <button
-                        className="text-button"
-                        style={{ marginTop: 8, display: 'inline-block' }}
-                        onClick={() => void openFacultyProfile(String(r.faculty_id || r.id))}
-                      >
-                        View Profile & Availability →
-                      </button>
-                    )}
-                    {r.storage_path ? (
-                      <button className="text-button" onClick={() => void api.downloadDocument(String(r.storage_path), String(r.title || 'document.pdf'))}>
-                        Download document ↓
-                      </button>
-                    ) : null}
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="assistant-panel">
-          <div className="assistant-title">
-            <span className="assistant-mark">✳</span>
-            <div>
-              <p className="eyebrow">CAMPUS ASSISTANT</p>
-              <h2>Ask a question</h2>
-            </div>
+        {results.data.length > 0 && (
+          <div className="search-results">
+            <p className="eyebrow">{results.data.length} RESULT{results.data.length === 1 ? '' : 'S'}</p>
+            {results.data.map((r, i) => (
+              <article key={String(r.id ?? i)}>
+                <span className="quick-icon">⌕</span>
+                <div style={{ flex: 1 }}>
+                  <p className="eyebrow">{String(r.type ?? 'Record')}</p>
+                  <h3>{recordTitle(r)}</h3>
+                  <p>{String(r.detail ?? '')}</p>
+                  {r.type === 'faculty' && (
+                    <button
+                      className="text-button"
+                      style={{ marginTop: 8, display: 'inline-block' }}
+                      onClick={() => void openFacultyProfile(String(r.faculty_id || r.id))}
+                    >
+                      View Profile & Availability →
+                    </button>
+                  )}
+                  {r.storage_path ? (
+                    <button className="text-button" onClick={() => void api.downloadDocument(String(r.storage_path), String(r.title || 'document.pdf'))}>
+                      Download document ↓
+                    </button>
+                  ) : null}
+                </div>
+              </article>
+            ))}
           </div>
-          <p className="muted">Answers use verified CSE records. If verified information is missing, the assistant will say so.</p>
-          <form onSubmit={ask}>
-            <label htmlFor="question">Your question</label>
+        )}
+      </section>
+
+      {chatOpen && (
+        <section
+          className="chat-floating-window"
+          role="dialog"
+          aria-label="Campus Assistant Chat"
+        >
+          <header className="chat-window-header">
+            <div className="chat-window-header-left">
+              <span className="chat-window-badge" aria-hidden="true">✳</span>
+              <div>
+                <h2 className="chat-window-title">Campus Assistant</h2>
+                <div className="chat-window-status">
+                  <span className="status-dot" /> Verified CSE records
+                </div>
+              </div>
+            </div>
+            <div className="chat-header-actions">
+              {messages.length > 1 && (
+                <button
+                  type="button"
+                  className="chat-header-btn"
+                  onClick={() => setMessages([welcomeMessage])}
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                className="chat-header-btn"
+                aria-label="Close Campus Assistant"
+                onClick={() => setChatOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+          </header>
+
+          <div className="chat-messages">
+            {messages.map((m) => (
+              <div key={m.id} className={`chat-bubble-row ${m.role}`}>
+                <div className={`chat-bubble ${m.role}${m.error ? ' error' : ''}`}>
+                  <p style={{ margin: 0 }}>{m.text}</p>
+                  {m.sources && m.sources.length > 0 && (
+                    <div className="assistant-sources">
+                      <b>Sources consulted:</b>
+                      {m.sources.map((s, idx) => <span key={idx}>• {String(s.title)}</span>)}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+
+            {messages.length === 1 && !chatBusy && (
+              <div className="chat-quick-prompts">
+                {[
+                  'Who is the 2024 batch coordinator?',
+                  'Where can I submit a leave letter?',
+                  'List faculty cabin locations',
+                ].map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    className="chat-quick-chip"
+                    onClick={() => void sendChatMessage(sample)}
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {chatBusy && (
+              <div className="chat-bubble-row assistant">
+                <div className="chat-bubble assistant">
+                  <span className="muted">Thinking…</span>
+                </div>
+              </div>
+            )}
+            <div ref={messagesEndRef} />
+          </div>
+
+          <form className="chat-input-bar" onSubmit={ask}>
             <textarea
               id="question"
-              rows={4}
+              rows={1}
+              aria-label="Ask Campus Assistant"
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
-              placeholder="Who is the 2024 batch coordinator? Where can I submit a leave letter?"
+              onKeyDown={handleChatKeyDown}
+              placeholder="Ask about faculty, cabins, procedures..."
               required
             />
-            <button className="button button-primary button-full" disabled={chatBusy || !question.trim()}>
-              {chatBusy ? 'Thinking…' : 'Ask Campus Connect'} <span>→</span>
+            <button
+              type="submit"
+              className="button button-primary"
+              disabled={chatBusy || !question.trim()}
+            >
+              Send <span>→</span>
             </button>
           </form>
-
-          {chatError && <div className="alert alert-error">{chatError}</div>}
-          {answer && (
-            <div className="assistant-answer">
-              <p className="eyebrow">GROUNDED RESPONSE</p>
-              <p style={{ whiteSpace: 'pre-line' }}>{answer}</p>
-              {sources.length > 0 && (
-                <div className="assistant-sources">
-                  <b>Sources consulted:</b>
-                  {sources.map((s, idx) => <span key={idx}>• {String(s.title)}</span>)}
-                </div>
-              )}
-            </div>
-          )}
         </section>
-      </div>
+      )}
 
       {/* FACULTY PROFILE & AVAILABILITY MODAL */}
       {selectedFaculty && (
@@ -3999,14 +4669,6 @@ function AdminPage() {
   const [facultyRecords, setFacultyRecords] = useState<RecordItem[]>([]);
   const [studentRecords, setStudentRecords] = useState<RecordItem[]>([]);
   const [adminSearch, setAdminSearch] = useState('');
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [role, setRole] = useState<User['role']>('student');
-  const [facultyId, setFacultyId] = useState('');
-  const [cabin, setCabin] = useState('');
-  const [studentId, setStudentId] = useState('');
-  const [section, setSection] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -4024,41 +4686,6 @@ function AdminPage() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
-
-  const targetEmail = role === 'student' && studentId.trim()
-    ? `${studentId.trim().toLowerCase()}@kare.ac.in`
-    : email.trim().toLowerCase();
-
-  const targetPassword = role === 'student' && !password.trim()
-    ? studentId.trim()
-    : password;
-
-  const createUser = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setNotice('');
-    setError('');
-    try {
-      await api.post('/admin/create-user', {
-        email: targetEmail,
-        password: targetPassword,
-        role,
-        display_name: name.trim(),
-        register_number: role === 'student' ? studentId.trim() : undefined,
-        faculty_id: role === 'faculty' && facultyId.trim() ? facultyId.trim() : undefined,
-        cabin: role === 'faculty' ? cabin.trim() : undefined,
-        class_code: role === 'student' ? section.trim().toUpperCase() : undefined,
-      });
-
-      setNotice(`Confirmed account provisioned for ${targetEmail}.`);
-      setName(''); setEmail(''); setPassword(''); setFacultyId(''); setCabin(''); setStudentId(''); setSection('');
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create account.');
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const toggleUser = async (record: RecordItem) => {
     if (!record.id) return;
@@ -4208,74 +4835,16 @@ function AdminPage() {
       <PageHeading
         eyebrow="CSE ADMINISTRATION"
         title="Authorized Accounts"
-        description="Provision authorized users and assign departmental roles."
+        description="Manage registered accounts, reset passwords, and activate or deactivate user access."
       />
 
       {notice && <div className="notice" role="status">{notice}</div>}
       {error && <div className="alert alert-error" role="alert">{error}</div>}
 
-      <form className="upload-panel" onSubmit={createUser}>
-        <div>
-          <p className="eyebrow">CREATE ACCOUNT</p>
-          <h2>Add an authorized user</h2>
-        </div>
-        <div className="form-grid">
-          <label>Full name<input required maxLength={160} value={name} onChange={(e) => setName(e.target.value)} /></label>
-
-          <label>
-            Role
-            <select value={role} onChange={(e) => setRole(e.target.value as User['role'])}>
-              <option value="student">Student</option>
-              <option value="faculty">Faculty</option>
-              <option value="hod">HOD / Department Head</option>
-              <option value="admin">Administrator</option>
-            </select>
-          </label>
-
-          {role === 'student' ? (
-            <>
-              <label>
-                Student Register Number (Roll Number) *
-                <input required value={studentId} onChange={(e) => setStudentId(e.target.value)} placeholder="e.g. 99240040112" />
-              </label>
-              <label>
-                Assigned Class Code (e.g. 24S01) *
-                <input required value={section} onChange={(e) => setSection(e.target.value)} placeholder="e.g. 24S01" />
-              </label>
-              <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', fontSize: 13 }}>
-                <span className="muted" style={{ fontSize: 12 }}>Calculated Batch & Current Year ({getAcademicYearLabel()})</span>
-                <b style={{ marginTop: 4 }}>
-                  {extractBatchFromClassCode(section)
-                    ? formatBatchWithYear(section)
-                    : 'Enter class code (e.g. 24S01)'}
-                </b>
-              </div>
-              <div style={{ gridColumn: '1 / -1', background: 'var(--bg-secondary)', padding: '10px 14px', borderRadius: 6, fontSize: 13, border: '1px solid var(--border)' }}>
-                <b>Auto-Generated Student Login Details:</b>
-                <div style={{ marginTop: 4 }}>Login Email: <code>{studentId.trim() ? `${studentId.trim().toLowerCase()}@kare.ac.in` : '—'}</code></div>
-                <div>Initial Password: <code>{studentId.trim() ? studentId.trim() : '—'}</code></div>
-              </div>
-            </>
-          ) : (
-            <>
-              <label>Email<input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} onBlur={(e) => setEmail(e.target.value.trim().toLowerCase())} /></label>
-              <label>Temporary password (12+ characters)<input required minLength={12} type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
-              {role === 'faculty' && (
-                <>
-                  <label>Faculty ID (optional — blank creates a new ID)<input value={facultyId} onChange={(e) => setFacultyId(e.target.value)} onBlur={(e) => setFacultyId(e.target.value.trim())} placeholder="Optional, e.g. FAC_99 (leave blank for new)" /></label>
-                  <label>Cabin Location<input value={cabin} onChange={(e) => setCabin(e.target.value)} placeholder="e.g. Tech Block 304" /></label>
-                </>
-              )}
-            </>
-          )}
-        </div>
-        <button className="button button-primary" disabled={busy}>{busy ? 'Saving…' : 'Create Account'}</button>
-      </form>
-
       <section className="section-block">
         <div className="section-title-row">
           <div>
-            <p className="eyebrow">USER ACCOUNTS & DIRECTORY</p>
+            <p className="eyebrow">USER ACCOUNTS</p>
             <h2>
               Registered accounts ({qLower ? `${filteredUsers.length} of ${users.length}` : users.length})
             </h2>
@@ -4354,6 +4923,9 @@ function AdminPage() {
               if (linkedStu?.class_code && linkedStu.class_code !== '—') extraParts.push(`Class ${String(linkedStu.class_code)}`);
               if (linkedFac?.faculty_id) extraParts.push(String(linkedFac.faculty_id));
               if (linkedFac?.cabin) extraParts.push(`Cabin ${String(linkedFac.cabin)}`);
+              const passwordStatusLabel = u.last_password_changed_at
+                ? `Changed by user on ${new Date(String(u.last_password_changed_at)).toLocaleDateString()}`
+                : 'Password set by admin';
               return (
                 <article className="document-row" key={uid}>
                   <input
@@ -4371,7 +4943,12 @@ function AdminPage() {
                   />
                   <span className="document-icon">◉</span>
                   <div className="document-copy">
-                    <h3>{recordTitle(u)} <span className="badge">{String(u.role)}</span></h3>
+                    <h3>
+                      {recordTitle(u)} <span className="badge">{String(u.role)}</span>{' '}
+                      <span className={u.last_password_changed_at ? 'badge badge-accent' : 'badge badge-muted'}>
+                        {passwordStatusLabel}
+                      </span>
+                    </h3>
                     <p>
                       {String(u.email)}
                       {extraParts.length > 0 ? ` · ${extraParts.join(' · ')}` : ''}

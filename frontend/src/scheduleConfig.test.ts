@@ -9,9 +9,9 @@ import {
 } from './scheduleConfig';
 
 describe('scheduleConfig single source of truth', () => {
-  it('defines Monday to Friday only (5 days, no Saturday)', () => {
+  it('defines Day1 to Day5 only (5 days, no Saturday)', () => {
     expect(SCHEDULE_DAYS).toHaveLength(5);
-    expect(DAYS_OF_WEEK).toEqual(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']);
+    expect(DAYS_OF_WEEK).toEqual(['Day1', 'Day2', 'Day3', 'Day4', 'Day5']);
     expect(SCHEDULE_DAYS.map((d) => d.day_of_week)).toEqual([1, 2, 3, 4, 5]);
     expect(DAYS_OF_WEEK).not.toContain('Saturday');
   });
@@ -31,8 +31,8 @@ describe('scheduleConfig single source of truth', () => {
   });
 
   it('maps parser day_of_week (1..5) and period_number (1..8) accurately', () => {
-    expect(getDayName(1)).toBe('Monday');
-    expect(getDayName(5)).toBe('Friday');
+    expect(getDayName(1)).toBe('Day1');
+    expect(getDayName(5)).toBe('Day5');
     expect(getDayName(6)).toBe('');
     expect(getDayName(0)).toBe('');
 

@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import App from './App';
@@ -7,6 +7,7 @@ import { supabase } from './supabase';
 
 describe('Campus Connect public landing page', () => {
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
   });
 
@@ -58,5 +59,260 @@ describe('Campus Connect public landing page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Sign in/i }));
     await screen.findByRole('alert');
     expect(signInSpy).toHaveBeenCalledWith({ email: '99240040112@kare.ac.in', password: 'secret123456' });
+  });
+
+  it('removes account creation from Management (/app/admin) while keeping Registered accounts', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'admin-1' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase.auth, 'onAuthStateChange').mockReturnValue({
+      data: { subscription: { id: 'sub-1', callback: vi.fn(), unsubscribe: vi.fn() } },
+    } as never);
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'admin-1', email: 'admin@kare.ac.in', role: 'admin', display_name: 'Admin', is_active: true },
+                error: null,
+              }),
+            }),
+            order: () => ({
+              limit: async () => ({
+                data: [{ id: 'admin-1', email: 'admin@kare.ac.in', role: 'admin', display_name: 'Admin', is_active: true }],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({
+          order: async () => ({ data: [], error: null }),
+        }),
+      } as never;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/admin']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: /Authorized Accounts/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Add an authorized user/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: /Registered accounts/i })).toBeInTheDocument();
+  });
+
+  it('shows staff role selector and strict CSV schema validation in Faculty & Student Data (/app/admin-directory)', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'admin-1' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase.auth, 'onAuthStateChange').mockReturnValue({
+      data: { subscription: { id: 'sub-1', callback: vi.fn(), unsubscribe: vi.fn() } },
+    } as never);
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'admin-1', email: 'admin@kare.ac.in', role: 'admin', display_name: 'Admin', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({
+          order: async () => ({ data: [], error: null }),
+        }),
+      } as never;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/admin-directory']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: /Faculty & Student Data/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Single Record/i }));
+    const roleSelect = screen.getByLabelText(/Account Role/i);
+    expect(roleSelect).toHaveValue('faculty');
+    expect(screen.getByRole('option', { name: /HOD \/ Department Head/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Administrator/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Faculty ID/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Upload CSV\/Excel/i }));
+    const fileInput = screen.getByLabelText(/Choose CSV or Excel Spreadsheet/i) as HTMLInputElement;
+    const badCsv = new File(['wrong_col,other_col\nfoo,bar\n'], 'bad.csv', { type: 'text/csv' });
+    Object.defineProperty(badCsv, 'arrayBuffer', {
+      value: async () => new TextEncoder().encode('wrong_col,other_col\nfoo,bar\n').buffer,
+    });
+    fireEvent.change(fileInput, { target: { files: [badCsv] } });
+
+    expect(await screen.findByText(/Invalid Faculty CSV schema/i)).toBeInTheDocument();
+  });
+
+  it('hides free periods on My Faculty and shows HOD cabin status on Faculty Availability', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'stu-1' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase.auth, 'onAuthStateChange').mockReturnValue({
+      data: { subscription: { id: 'sub-1', callback: vi.fn(), unsubscribe: vi.fn() } },
+    } as never);
+    vi.spyOn(supabase, 'channel').mockReturnValue({
+      on: vi.fn().mockReturnThis(),
+      subscribe: vi.fn().mockReturnThis(),
+    } as never);
+    vi.spyOn(supabase, 'removeChannel').mockResolvedValue('ok' as never);
+
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'stu-1', email: '99240040112@kare.ac.in', role: 'student', display_name: 'Student 1', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'sp-1', user_id: 'stu-1', class_code: '24S01', section: '24S01', year: 3 },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_timetable_view') {
+        return {
+          select: () => ({
+            in: async () => ({ data: [], error: null }),
+            then: (fn: (v: unknown) => unknown) => Promise.resolve(
+              fn({
+                data: [{ id: 'tt-1', faculty_id: 'f-1', class_code: '24S01', course_label: 'DBMS', faculty_name: 'Dr. Rao', faculty_alias: 'faculty3', is_hod: false }],
+                error: null,
+              }),
+            ),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: async () => ({
+                data: [
+                  { id: 'f-hod', faculty_id: 'FAC_2', faculty_alias: 'faculty2', full_name: 'Head of Department', designation: 'Head of Department', cabin: 'Admin Block', email: 'hod@kare.ac.in', phone: '999', office_hours: '10-12', is_active: true },
+                ],
+                error: null,
+              }),
+            }),
+            then: (fn: (v: unknown) => unknown) => Promise.resolve(
+              fn({
+                data: [{ id: 'f-1', faculty_id: 'FAC_3', faculty_alias: 'faculty3', full_name: 'Dr. Rao', designation: 'Professor', cabin: 'C-201', email: 'faculty3@kare.ac.in', phone: '888', office_hours: '2-4', is_active: true }],
+                error: null,
+              }),
+            ),
+          }),
+        } as never;
+      }
+      if (table === 'availability_updates') {
+        return {
+          select: () => ({
+            in: () => ({
+              in: () => ({
+                gt: () => ({
+                  order: async () => ({ data: [], error: null }),
+                }),
+              }),
+            }),
+          }),
+        } as never;
+      }
+      return {} as never;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/my-faculty']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Dr. Rao')).toBeInTheDocument();
+    expect(screen.queryByText(/Free Periods & Availability/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('link', { name: /Faculty availability/i }));
+    expect(await screen.findByText('Not available in cabin')).toBeInTheDocument();
+  });
+
+  it('opens Campus Assistant as a floating chat window from the Search page button', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'stu-1' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase.auth, 'onAuthStateChange').mockReturnValue({
+      data: { subscription: { id: 'sub-1', callback: vi.fn(), unsubscribe: vi.fn() } },
+    } as never);
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'stu-1', email: '99240040112@kare.ac.in', role: 'student', display_name: 'Student One', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({
+          eq: () => ({
+            limit: async () => ({
+              data: table === 'faculty_profiles'
+                ? [{ full_name: 'Dr. Rao', designation: 'Professor', cabin: 'C-201' }]
+                : [],
+              error: null,
+            }),
+          }),
+        }),
+      } as never;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/search']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const openBtn = await screen.findByRole('button', { name: /Campus Assistant/i });
+    expect(screen.queryByRole('dialog', { name: /Campus Assistant Chat/i })).not.toBeInTheDocument();
+
+    fireEvent.click(openBtn);
+    expect(await screen.findByRole('dialog', { name: /Campus Assistant Chat/i })).toBeInTheDocument();
+
+    const chatInput = screen.getByLabelText(/Ask Campus Assistant/i);
+    fireEvent.change(chatInput, { target: { value: 'Where is Dr. Rao cabin?' } });
+    fireEvent.click(screen.getByRole('button', { name: /Send/i }));
+
+    expect(await screen.findByText('Where is Dr. Rao cabin?')).toBeInTheDocument();
+    expect(await screen.findByText(/Based on verified KARE CSE department records/i)).toBeInTheDocument();
+    expect(screen.getByText(/Cabin: C-201/i)).toBeInTheDocument();
   });
 });

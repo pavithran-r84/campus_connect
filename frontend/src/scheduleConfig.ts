@@ -21,11 +21,11 @@ export interface PeriodSlot {
 }
 
 export const SCHEDULE_DAYS: readonly DayConfig[] = [
-  { day_of_week: 1, name: 'Monday', short: 'Mon' },
-  { day_of_week: 2, name: 'Tuesday', short: 'Tue' },
-  { day_of_week: 3, name: 'Wednesday', short: 'Wed' },
-  { day_of_week: 4, name: 'Thursday', short: 'Thu' },
-  { day_of_week: 5, name: 'Friday', short: 'Fri' },
+  { day_of_week: 1, name: 'Day1', short: 'Day1' },
+  { day_of_week: 2, name: 'Day2', short: 'Day2' },
+  { day_of_week: 3, name: 'Day3', short: 'Day3' },
+  { day_of_week: 4, name: 'Day4', short: 'Day4' },
+  { day_of_week: 5, name: 'Day5', short: 'Day5' },
 ] as const;
 
 export const DAYS_OF_WEEK: readonly string[] = SCHEDULE_DAYS.map((d) => d.name);

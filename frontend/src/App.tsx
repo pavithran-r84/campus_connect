@@ -771,8 +771,6 @@ function StudentFacultyAvailabilityPage() {
         <div className="record-grid">
           {filtered.map((fac) => {
             const isHod = Boolean(fac.is_hod);
-            const freePeriods = Array.isArray(fac.free_periods) ? (fac.free_periods as RecordItem[]) : [];
-            const openCount = freePeriods.filter((s) => s.status === 'Open').length;
             const hodStatus = String(fac.hod_cabin_status || 'Not available in cabin');
             const isInCabin = hodStatus === 'In cabin';
 
@@ -823,13 +821,7 @@ function StudentFacultyAvailabilityPage() {
                     ) : null}
                   </div>
                 ) : (
-                  <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)', display: 'grid', gap: 8 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
-                      <span className="muted">{freePeriods.length} free periods/wk</span>
-                      <span className={openCount > 0 ? 'badge-open' : 'badge-neutral'}>
-                        {openCount > 0 ? `${openCount} Open` : 'Check chart'}
-                      </span>
-                    </div>
+                  <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
                     <button
                       type="button"
                       className="button button-outline"

@@ -549,6 +549,8 @@ describe('Campus Connect public landing page', () => {
     );
 
     const chartBtn = await screen.findByRole('button', { name: /Free Periods & Availability/i });
+    expect(screen.queryByText(/free periods\/wk/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Check chart/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     fireEvent.click(chartBtn);

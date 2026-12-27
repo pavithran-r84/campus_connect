@@ -219,6 +219,7 @@ function getNavItems(role: User['role']) {
   return [
     { label: 'Overview', to: '/app', icon: '⌂', end: true },
     { label: 'Faculty and student data', to: '/app/admin-directory', icon: '◉' },
+    { label: 'Faculty in-charges', to: '/app/year-in-charges', icon: '▤' },
     { label: 'Procedures and documents management', to: '/app/manage-resources', icon: '✳' },
     { label: 'Timetable management', to: '/app/timetable', icon: '▦' },
     { label: 'Management', to: '/app/admin', icon: '⚙' },
@@ -2171,6 +2172,18 @@ function HodYearInChargesPage() {
 
   useEffect(() => { void load(); }, [load]);
 
+  useEffect(() => {
+    if (!showCreateForm && !assignTarget) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        setShowCreateForm(false);
+        setAssignTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showCreateForm, assignTarget, busy]);
+
   // Create new custom in-charge role
   const handleCreateRole = async (e: FormEvent) => {
     e.preventDefault();
@@ -2269,61 +2282,6 @@ function HodYearInChargesPage() {
   const batches = inCharges.batches || [];
   const customRoles = inCharges.custom_in_charges || [];
 
-  const renderInlineAssignForm = () => (
-    <form
-      onSubmit={handleSaveAssignment}
-      style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}
-    >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <span className="eyebrow" style={{ margin: 0 }}>ASSIGN / REASSIGN FACULTY</span>
-        <button type="button" className="text-button" onClick={() => setAssignTarget(null)}>Cancel ✕</button>
-      </div>
-
-      {assignTarget?.current_faculty_name && assignTarget.current_faculty_name !== 'Unassigned' && (
-        <div style={{ margin: '0 0 10px', padding: '6px 10px', background: 'var(--bg-secondary)', borderRadius: 6, fontSize: 11, border: '1px solid var(--border)' }}>
-          Current: <b>{assignTarget.current_faculty_name}</b>
-          <span className="muted" style={{ display: 'block', marginTop: 2 }}>
-            Reassigning logs a history entry automatically.
-          </span>
-        </div>
-      )}
-
-      <label style={{ fontSize: 11 }}>
-        Select Faculty Member *
-        <select
-          required
-          value={selectedFacultyId}
-          onChange={(e) => setSelectedFacultyId(e.target.value)}
-          style={{ width: '100%', marginTop: 4 }}
-        >
-          <option value="">Choose active faculty...</option>
-          {facultyList.map((f) => (
-            <option key={String(f.id)} value={String(f.id)}>
-              {String(f.full_name)} ({String(f.designation || 'Faculty')}) · Cabin {String(f.cabin || '—')}
-            </option>
-          ))}
-        </select>
-      </label>
-
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
-        <button className="button button-primary" disabled={busy || !selectedFacultyId} style={{ flex: 1 }}>
-          {busy ? 'Saving…' : 'Confirm Assignment'}
-        </button>
-        {assignTarget?.responsibility_id && assignTarget.current_faculty_id && (
-          <button
-            type="button"
-            className="button button-outline"
-            style={{ color: 'var(--error-text)', borderColor: 'var(--error-border)' }}
-            disabled={busy}
-            onClick={() => void handleRemoveAssignment(assignTarget.responsibility_id!, assignTarget.role_name)}
-          >
-            Remove
-          </button>
-        )}
-      </div>
-    </form>
-  );
-
   return (
     <>
       <PageHeading
@@ -2332,13 +2290,13 @@ function HodYearInChargesPage() {
         description="Assign admission batch coordinators (derived from active class codes) and custom departmental in-charge roles."
         action={
           <button
-            className={`button ${showCreateForm ? 'button-outline' : 'button-primary'}`}
+            className="button button-primary"
             onClick={() => {
-              setShowCreateForm((v) => !v);
+              setShowCreateForm(true);
               setAssignTarget(null);
             }}
           >
-            {showCreateForm ? '✕ Close Form' : '+ Create Named In-Charge Role'}
+            + Create Named In-Charge Role
           </button>
         }
       />
@@ -2346,67 +2304,183 @@ function HodYearInChargesPage() {
       {notice && <div className="notice" role="status">{notice}</div>}
       {error && <div className="alert alert-error" role="alert">{error}</div>}
 
-      {/* PANEL 1: CREATE NEW CUSTOM IN-CHARGE ROLE */}
+      {/* FLOATING MODAL 1: CREATE NEW CUSTOM IN-CHARGE ROLE */}
       {showCreateForm && (
-        <form className="upload-panel" onSubmit={handleCreateRole} style={{ marginBottom: 24 }}>
-          <div className="section-title-row">
-            <div>
-              <p className="eyebrow">NEW ACADEMIC IN-CHARGE ROLE</p>
-              <h3>Create Custom Department Role</h3>
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!busy) setShowCreateForm(false);
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="Create Custom Department Role"
+            className="modal-dialog"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleCreateRole}
+          >
+            <div className="section-title-row" style={{ marginBottom: 14 }}>
+              <div>
+                <p className="eyebrow" style={{ margin: 0 }}>NEW ACADEMIC IN-CHARGE ROLE</p>
+                <h3 style={{ margin: '4px 0 0' }}>Create Custom Department Role</h3>
+              </div>
+              <button
+                type="button"
+                className="text-button"
+                disabled={busy}
+                onClick={() => setShowCreateForm(false)}
+              >
+                Cancel ✕
+              </button>
             </div>
-            <button type="button" className="text-button" onClick={() => setShowCreateForm(false)}>Cancel ✕</button>
-          </div>
 
-          <div className="form-grid">
-            <label className="field-wide">
-              Role Title (e.g. Non-CGPA Overall Coordinator, Non-CGPA Group 3 Coordinator) *
-              <input
+            <div className="form-grid">
+              <label className="field-wide">
+                Role Title (e.g. Non-CGPA Overall Coordinator, Non-CGPA Group 3 Coordinator) *
+                <input
+                  required
+                  value={newRoleName}
+                  onChange={(e) => setNewRoleName(e.target.value)}
+                  placeholder="e.g. Non-CGPA Overall Coordinator"
+                />
+              </label>
+
+              <label>
+                Admission Batch Scope (Optional)
+                <select value={newRoleScope} onChange={(e) => setNewRoleScope(e.target.value)}>
+                  <option value="">General / All Batches</option>
+                  {batches.map((b) => (
+                    <option key={b} value={String(b)}>
+                      {formatBatchWithYear(b)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label>
+                Initial Assigned Faculty (Optional)
+                <select value={newRoleFacultyId} onChange={(e) => setNewRoleFacultyId(e.target.value)}>
+                  <option value="">Leave unassigned for now</option>
+                  {facultyList.map((f) => (
+                    <option key={String(f.id)} value={String(f.id)}>
+                      {String(f.full_name)} ({String(f.designation || 'Faculty')})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="field-wide">
+                Description / Scope of Responsibility
+                <textarea
+                  value={newRoleDesc}
+                  onChange={(e) => setNewRoleDesc(e.target.value)}
+                  rows={2}
+                  placeholder="e.g. Oversees non-CGPA course registration, credit validation, and student progress."
+                />
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 18 }}>
+              <button
+                type="button"
+                className="button button-outline"
+                disabled={busy}
+                onClick={() => setShowCreateForm(false)}
+              >
+                Cancel
+              </button>
+              <button className="button button-primary" disabled={busy || !newRoleName.trim()}>
+                {busy ? 'Creating…' : 'Create In-Charge Role'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* FLOATING MODAL 2: ASSIGN / REASSIGN BATCH COORDINATOR OR CUSTOM ROLE */}
+      {assignTarget && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!busy) setAssignTarget(null);
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="Assign or Reassign Faculty"
+            className="modal-dialog modal-dialog-sm"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSaveAssignment}
+          >
+            <div className="section-title-row" style={{ marginBottom: 12 }}>
+              <div>
+                <p className="eyebrow" style={{ margin: 0 }}>ASSIGN / REASSIGN FACULTY</p>
+                <h3 style={{ margin: '4px 0 0' }}>{assignTarget.role_name}</h3>
+              </div>
+              <button
+                type="button"
+                className="text-button"
+                disabled={busy}
+                onClick={() => setAssignTarget(null)}
+              >
+                Cancel ✕
+              </button>
+            </div>
+
+            {assignTarget.current_faculty_name && assignTarget.current_faculty_name !== 'Unassigned' && (
+              <div style={{ margin: '0 0 12px', padding: '8px 12px', background: 'var(--bg-secondary)', borderRadius: 6, fontSize: 12, border: '1px solid var(--border)' }}>
+                Current: <b>{assignTarget.current_faculty_name}</b>
+                <span className="muted" style={{ display: 'block', marginTop: 2 }}>
+                  Reassigning logs a history entry automatically.
+                </span>
+              </div>
+            )}
+
+            <label style={{ display: 'block', fontSize: 12 }}>
+              Select Faculty Member *
+              <select
                 required
-                value={newRoleName}
-                onChange={(e) => setNewRoleName(e.target.value)}
-                placeholder="e.g. Non-CGPA Overall Coordinator"
-              />
-            </label>
-
-            <label>
-              Admission Batch Scope (Optional)
-              <select value={newRoleScope} onChange={(e) => setNewRoleScope(e.target.value)}>
-                <option value="">General / All Batches</option>
-                {batches.map((b) => (
-                  <option key={b} value={String(b)}>
-                    {formatBatchWithYear(b)}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label>
-              Initial Assigned Faculty (Optional)
-              <select value={newRoleFacultyId} onChange={(e) => setNewRoleFacultyId(e.target.value)}>
-                <option value="">Leave unassigned for now</option>
+                value={selectedFacultyId}
+                onChange={(e) => setSelectedFacultyId(e.target.value)}
+                style={{ width: '100%', marginTop: 6 }}
+              >
+                <option value="">Choose active faculty...</option>
                 {facultyList.map((f) => (
                   <option key={String(f.id)} value={String(f.id)}>
-                    {String(f.full_name)} ({String(f.designation || 'Faculty')})
+                    {String(f.full_name)} ({String(f.designation || 'Faculty')}) · Cabin {String(f.cabin || '—')}
                   </option>
                 ))}
               </select>
             </label>
 
-            <label className="field-wide">
-              Description / Scope of Responsibility
-              <textarea
-                value={newRoleDesc}
-                onChange={(e) => setNewRoleDesc(e.target.value)}
-                rows={2}
-                placeholder="e.g. Oversees non-CGPA course registration, credit validation, and student progress."
-              />
-            </label>
-          </div>
-
-          <button className="button button-primary" disabled={busy || !newRoleName.trim()} style={{ marginTop: 14 }}>
-            {busy ? 'Creating…' : 'Create In-Charge Role'}
-          </button>
-        </form>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 18 }}>
+              <button className="button button-primary" disabled={busy || !selectedFacultyId} style={{ flex: 1 }}>
+                {busy ? 'Saving…' : 'Confirm Assignment'}
+              </button>
+              {assignTarget.responsibility_id && assignTarget.current_faculty_id && (
+                <button
+                  type="button"
+                  className="button button-outline"
+                  style={{ color: 'var(--error-text)', borderColor: 'var(--error-border)' }}
+                  disabled={busy}
+                  onClick={() => void handleRemoveAssignment(assignTarget.responsibility_id!, assignTarget.role_name)}
+                >
+                  Remove
+                </button>
+              )}
+              <button
+                type="button"
+                className="button button-outline"
+                disabled={busy}
+                onClick={() => setAssignTarget(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {loading ? (
@@ -2433,7 +2507,6 @@ function HodYearInChargesPage() {
                 {batches.map((b) => {
                   const coord = inCharges.batch_coordinators.find((c) => Number(c.batch || c.year_scope) === b);
                   const yearLabel = formatOrdinalYear(calculateYearFromBatch(b));
-                  const isEditingThisBatch = assignTarget?.batch === b;
                   return (
                     <article className="record-card" key={b}>
                       <div className="record-card-top">
@@ -2456,10 +2529,6 @@ function HodYearInChargesPage() {
                           className="button button-outline"
                           style={{ flex: 1 }}
                           onClick={() => {
-                            if (isEditingThisBatch) {
-                              setAssignTarget(null);
-                              return;
-                            }
                             setAssignTarget({
                               responsibility_id: coord?.id ? String(coord.id) : undefined,
                               batch: b,
@@ -2471,7 +2540,7 @@ function HodYearInChargesPage() {
                             setShowCreateForm(false);
                           }}
                         >
-                          {isEditingThisBatch ? 'Close ✕' : `${coord && coord.faculty_name !== 'Unassigned' ? 'Change' : 'Assign'} ↗`}
+                          {`${coord && coord.faculty_name !== 'Unassigned' ? 'Change' : 'Assign'} ↗`}
                         </button>
                         {coord?.id && coord.faculty_name !== 'Unassigned' && (
                           <button
@@ -2484,8 +2553,6 @@ function HodYearInChargesPage() {
                           </button>
                         )}
                       </div>
-
-                      {isEditingThisBatch && renderInlineAssignForm()}
                     </article>
                   );
                 })}
@@ -2511,7 +2578,10 @@ function HodYearInChargesPage() {
                 <button
                   className="button button-primary"
                   style={{ marginTop: 12 }}
-                  onClick={() => setShowCreateForm(true)}
+                  onClick={() => {
+                    setAssignTarget(null);
+                    setShowCreateForm(true);
+                  }}
                 >
                   + Create First Custom Role
                 </button>
@@ -2519,7 +2589,6 @@ function HodYearInChargesPage() {
             ) : (
               <div className="record-grid">
                 {customRoles.map((r) => {
-                  const isEditingThisRole = !assignTarget?.batch && assignTarget?.responsibility_id === String(r.id);
                   return (
                     <article className="record-card" key={String(r.id)}>
                       <div className="record-card-top">
@@ -2543,10 +2612,6 @@ function HodYearInChargesPage() {
                           className="button button-outline"
                           style={{ flex: 1 }}
                           onClick={() => {
-                            if (isEditingThisRole) {
-                              setAssignTarget(null);
-                              return;
-                            }
                             setAssignTarget({
                               responsibility_id: String(r.id),
                               role_name: String(r.name),
@@ -2557,7 +2622,7 @@ function HodYearInChargesPage() {
                             setShowCreateForm(false);
                           }}
                         >
-                          {isEditingThisRole ? 'Close ✕' : `${r.faculty_name !== 'Unassigned' ? 'Change' : 'Assign'} ↗`}
+                          {`${r.faculty_name !== 'Unassigned' ? 'Change' : 'Assign'} ↗`}
                         </button>
                         {r.faculty_name !== 'Unassigned' && (
                           <button
@@ -2578,8 +2643,6 @@ function HodYearInChargesPage() {
                           🗑
                         </button>
                       </div>
-
-                      {isEditingThisRole && renderInlineAssignForm()}
                     </article>
                   );
                 })}
@@ -3939,6 +4002,7 @@ function AdminTimetablePage({ user: _user }: { user?: User }) {
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
 
   const load = useCallback(async () => {
     setItems((s) => ({ ...s, loading: true, error: '' }));
@@ -3957,15 +4021,20 @@ function AdminTimetablePage({ user: _user }: { user?: User }) {
     if (!file) return;
     setBusy(true);
     setMessage('');
+    setError('');
     try {
       const form = new FormData();
       form.append('file', file);
-      await api.post('/timetables/upload', form);
-      setMessage('Timetable PDF uploaded. Ready for review and schedule publication.');
+      const uploaded = await api.post<RecordItem>('/timetables/upload', form);
+      setMessage(
+        typeof uploaded?.processing_message === 'string' && uploaded.processing_message
+          ? uploaded.processing_message
+          : 'Timetable PDF uploaded. Ready for review and schedule publication.',
+      );
       setFile(null);
       await load();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Unable to upload timetable.');
+      setError(err instanceof Error ? err.message : 'Unable to upload timetable.');
     } finally {
       setBusy(false);
     }
@@ -3980,6 +4049,7 @@ function AdminTimetablePage({ user: _user }: { user?: User }) {
       />
 
       {message && <div className="notice" role="status">{message}</div>}
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
 
       <form className="upload-panel timetable-upload" onSubmit={upload}>
         <div>

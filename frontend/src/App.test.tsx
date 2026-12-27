@@ -315,4 +315,92 @@ describe('Campus Connect public landing page', () => {
     expect(await screen.findByText(/Based on verified KARE CSE department records/i)).toBeInTheDocument();
     expect(screen.getByText(/Cabin: C-201/i)).toBeInTheDocument();
   });
+
+  it('shows Faculty in-charges in Admin nav and opens Create Role & Assign Batch Coordinator as floating modal windows', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'admin-1' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase.auth, 'onAuthStateChange').mockReturnValue({
+      data: { subscription: { id: 'sub-1', callback: vi.fn(), unsubscribe: vi.fn() } },
+    } as never);
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'admin-1', email: 'admin@kare.ac.in', role: 'admin', display_name: 'Admin', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'responsibilities') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: async () => ({ data: [], error: null }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_timetable_view') {
+        return {
+          select: async () => ({ data: [{ class_code: '24S01' }], error: null }),
+        } as never;
+      }
+      if (table === 'student_profiles') {
+        return {
+          select: async () => ({ data: [{ class_code: '24S01', section: '24S01' }], error: null }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: async () => ({
+                data: [{ id: 'f-1', faculty_id: 'FAC_1', full_name: 'Dr. Rao', designation: 'Professor', cabin: 'C-201', is_active: true }],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'responsibility_history') {
+        return {
+          select: () => ({
+            order: () => ({
+              limit: async () => ({ data: [], error: null }),
+            }),
+          }),
+        } as never;
+      }
+      return {} as never;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/year-in-charges']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const navLink = await screen.findByRole('link', { name: /Faculty in-charges/i });
+    expect(navLink).toHaveAttribute('href', '/app/year-in-charges');
+
+    expect(await screen.findByText(/24 Batch Coordinator/i)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Create Named In-Charge Role/i }));
+    const createDialog = await screen.findByRole('dialog', { name: /Create Custom Department Role/i });
+    expect(createDialog).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Cancel ✕$/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Assign ↗$/i }));
+    const assignDialog = await screen.findByRole('dialog', { name: /Assign or Reassign Faculty/i });
+    expect(assignDialog).toBeInTheDocument();
+    expect(assignDialog).toHaveTextContent(/2024 Batch Coordinator/i);
+  });
 });

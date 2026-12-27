@@ -18,6 +18,10 @@ import {
 
 export { DAYS_OF_WEEK, PERIOD_SLOTS, SCHEDULE_DAYS };
 
+const TIMETABLE_PARSER_URL = (
+  import.meta.env.VITE_TIMETABLE_PARSER_URL || 'http://127.0.0.1:8000'
+).replace(/\/+$/, '');
+
 export class ApiError extends Error {
   status: number;
 
@@ -1298,8 +1302,8 @@ export const api = {
         .select(`
           *,
           entries:timetable_entries(
-            id, day_of_week, period_number, start_time, end_time, course_label, class_name, room_number,
-            faculty:faculty_profiles(faculty_id, full_name)
+            id, faculty_id, faculty_alias, day_of_week, period_number, start_time, end_time, course_label, class_code, class_name, room, room_number,
+            faculty:faculty_profiles(id, faculty_id, faculty_alias, full_name)
           )
         `)
         .eq('id', id)
@@ -1315,17 +1319,24 @@ export const api = {
         processing_message: upload.processing_message,
         entries: (upload.entries || []).map((e: RecordItem) => {
           const slotInfo = getPeriodSlot(e.period_number as number | null | undefined);
+          const facObj = e.faculty as RecordItem | undefined;
+          const resolvedClass = String(e.class_code || e.class_name || '');
+          const resolvedRoom = String(e.room || e.room_number || '');
           return {
             id: e.id,
-            faculty_id: (e.faculty as RecordItem)?.faculty_id || '',
-            faculty_name: (e.faculty as RecordItem)?.full_name || '',
+            faculty_id: String(e.faculty_id || facObj?.id || ''),
+            faculty_code: String(facObj?.faculty_id || ''),
+            faculty_alias: String(e.faculty_alias || facObj?.faculty_alias || ''),
+            faculty_name: String(facObj?.full_name || ''),
             day_of_week: e.day_of_week,
             period_number: e.period_number,
             start_time: slotInfo ? slotInfo.start : String(e.start_time || '').slice(0, 5),
             end_time: slotInfo ? slotInfo.end : String(e.end_time || '').slice(0, 5),
             course_label: e.course_label,
-            class_name: e.class_name,
-            room_number: e.room_number,
+            class_code: resolvedClass,
+            class_name: resolvedClass,
+            room: resolvedRoom,
+            room_number: resolvedRoom,
           };
         }),
       } as unknown as T;
@@ -1789,28 +1800,186 @@ export const api = {
       return doc as unknown as T;
     }
 
-    // 7. Upload Timetable PDF (Admin)
+    // 7. Upload Timetable PDF (Admin): parse via FastAPI backend + stage entries in Supabase for review
     if (route === '/timetables/upload') {
+      const user = await getCurrentUserProfile();
+      if (!user || user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
+
       const formData = body as FormData;
       const file = formData.get('file') as File;
       if (!file) throw new ApiError('No timetable PDF provided', 400);
+      if (!file.name.toLowerCase().endsWith('.pdf')) {
+        throw new ApiError('Only PDF files are supported for timetable extraction.', 400);
+      }
 
+      // 7a. Send PDF to FastAPI parser service first so failed parses don't leave empty uploads
+      const parserForm = new FormData();
+      parserForm.append('file', file);
+
+      let parseRes: Response;
+      try {
+        parseRes = await fetch(`${TIMETABLE_PARSER_URL}/api/timetable/parse`, {
+          method: 'POST',
+          body: parserForm,
+        });
+      } catch {
+        throw new ApiError(
+          `Could not reach the timetable parser backend at ${TIMETABLE_PARSER_URL}. Start the FastAPI server (uvicorn app.main:app --port 8000) or set VITE_TIMETABLE_PARSER_URL.`,
+          503,
+        );
+      }
+
+      if (!parseRes.ok) {
+        let detail = `Timetable parser returned HTTP ${parseRes.status}`;
+        try {
+          const errBody = (await parseRes.json()) as { detail?: string };
+          if (errBody?.detail) detail = errBody.detail;
+        } catch {
+          // ignore non-JSON error bodies
+        }
+        throw new ApiError(detail, parseRes.status);
+      }
+
+      const parsedJson = (await parseRes.json()) as {
+        page_count?: number;
+        entry_count?: number;
+        entries?: Array<{
+          faculty_alias?: string;
+          page_number?: number;
+          day_of_week?: number;
+          period_number?: number;
+          start_time?: string;
+          end_time?: string;
+          class_code?: string;
+          course_label?: string;
+          room?: string | null;
+        }>;
+      };
+
+      const parsedEntries = Array.isArray(parsedJson?.entries) ? parsedJson.entries : [];
+      if (parsedEntries.length === 0) {
+        throw new ApiError('The timetable parser extracted 0 entries from this PDF.', 400);
+      }
+
+      // 7b. Resolve parsed faculty aliases (e.g. faculty1, faculty2) to faculty_profiles UUIDs
+      const { data: facProfiles, error: facErr } = await supabase
+        .from('faculty_profiles')
+        .select('id, faculty_id, faculty_alias, email');
+      if (facErr) throw new ApiError(`Unable to load faculty profiles: ${facErr.message}`, 500);
+
+      const byAlias = new Map<string, { id: string; alias: string }>();
+      const byFacultyCode = new Map<string, { id: string; alias: string }>();
+      const byEmailLocal = new Map<string, { id: string; alias: string }>();
+
+      for (const fp of facProfiles || []) {
+        const alias = String(fp.faculty_alias || '').trim().toLowerCase();
+        const fCode = String(fp.faculty_id || '').trim().toLowerCase();
+        const emailLocal = String(fp.email || '').split('@')[0].trim().toLowerCase();
+        if (alias) byAlias.set(alias, { id: String(fp.id), alias });
+        if (fCode) byFacultyCode.set(fCode, { id: String(fp.id), alias: alias || fCode });
+        if (emailLocal) byEmailLocal.set(emailLocal, { id: String(fp.id), alias: alias || emailLocal });
+      }
+
+      const matchedEntries: Array<Record<string, unknown>> = [];
+      const unmatchedAliases = new Set<string>();
+      let skippedCount = 0;
+
+      for (const entry of parsedEntries) {
+        const rawAlias = String(entry.faculty_alias || '').trim().toLowerCase();
+        const pageNum = Number(entry.page_number);
+        const expectedCode = rawAlias.startsWith('faculty')
+          ? `fac_${rawAlias.slice('faculty'.length)}`
+          : Number.isFinite(pageNum) && pageNum > 0
+            ? `fac_${pageNum}`
+            : '';
+
+        const match =
+          byAlias.get(rawAlias) ||
+          byEmailLocal.get(rawAlias) ||
+          (expectedCode ? byFacultyCode.get(expectedCode) : undefined) ||
+          (rawAlias === 'faculty2' ? byEmailLocal.get('hod') : undefined);
+
+        if (!match) {
+          skippedCount += 1;
+          if (rawAlias) unmatchedAliases.add(rawAlias);
+          continue;
+        }
+
+        const dayNum = Number(entry.day_of_week);
+        const periodNum = Number(entry.period_number);
+        if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > 5 || !Number.isInteger(periodNum) || periodNum < 1 || periodNum > 8) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const slotInfo = getPeriodSlot(periodNum);
+        const startTime = slotInfo ? slotInfo.start : String(entry.start_time || '09:00').slice(0, 5);
+        const endTime = slotInfo ? slotInfo.end : String(entry.end_time || '09:50').slice(0, 5);
+        const classCode = String(entry.class_code || '').trim() || null;
+        const room = entry.room ? String(entry.room).trim() : null;
+
+        matchedEntries.push({
+          faculty_id: match.id,
+          faculty_alias: rawAlias || match.alias,
+          day_of_week: dayNum,
+          period_number: periodNum,
+          start_time: startTime,
+          end_time: endTime,
+          course_label: entry.course_label ? String(entry.course_label).trim() : null,
+          class_code: classCode,
+          class_name: classCode,
+          room,
+          room_number: room,
+        });
+      }
+
+      if (matchedEntries.length === 0) {
+        const sample = Array.from(unmatchedAliases).slice(0, 5).join(', ') || 'none';
+        throw new ApiError(
+          `Extracted ${parsedEntries.length} entries, but none matched existing faculty_profiles aliases (sample: ${sample}). Seed or import faculty with faculty_alias/FAC_N first.`,
+          400,
+        );
+      }
+
+      // 7c. Store PDF in private bucket and save review upload + extracted entries
       const storagePath = `timetable_${Date.now()}_${file.name.replace(/[^A-Za-z0-9._-]/g, '_')}`;
       const { error: uploadErr } = await supabase.storage.from('timetables').upload(storagePath, file);
       if (uploadErr) throw new ApiError(`Storage upload failed: ${uploadErr.message}`, 400);
 
-      const { data: upload, error } = await supabase
+      const summaryMsg =
+        `Extracted ${matchedEntries.length} entries across ${parsedJson.page_count ?? '?'} pages.` +
+        (skippedCount > 0
+          ? ` (${skippedCount} entries skipped because faculty alias not found in directory: ${Array.from(unmatchedAliases).slice(0, 5).join(', ')}${unmatchedAliases.size > 5 ? '…' : ''})`
+          : ' Ready for review and schedule publication.');
+
+      const { data: upload, error: upErr } = await supabase
         .from('timetable_uploads')
         .insert({
           original_filename: file.name,
           storage_path: storagePath,
           status: 'review',
-          processing_message: 'Timetable PDF uploaded. Ready for review and schedule publication.',
+          uploaded_by: user.id,
+          entry_count: matchedEntries.length,
+          processing_message: summaryMsg,
         })
         .select()
         .single();
 
-      if (error) throw new ApiError(error.message, 400);
+      if (upErr || !upload) throw new ApiError(upErr?.message || 'Unable to record timetable upload.', 400);
+
+      const chunkSize = 200;
+      for (let i = 0; i < matchedEntries.length; i += chunkSize) {
+        const chunk = matchedEntries.slice(i, i + chunkSize).map((row) => ({
+          ...row,
+          upload_id: upload.id,
+        }));
+        const { error: insErr } = await supabase.from('timetable_entries').insert(chunk);
+        if (insErr) {
+          await supabase.from('timetable_uploads').delete().eq('id', upload.id);
+          throw new ApiError(`Failed saving extracted timetable entries: ${insErr.message}`, 400);
+        }
+      }
+
       return upload as unknown as T;
     }
 
@@ -1818,33 +1987,61 @@ export const api = {
     if (route.endsWith('/publish')) {
       const id = route.split('/')[2];
       const payload = body as { entries: Record<string, unknown>[] };
+      const entriesList = Array.isArray(payload.entries) ? payload.entries : [];
 
-      // Supersede current published uploads
-      await supabase.from('timetable_uploads').update({ status: 'superseded' }).eq('status', 'published');
+      // Archive previously published uploads using valid status ('rejected' per schema check constraint)
+      const { error: prevErr } = await supabase
+        .from('timetable_uploads')
+        .update({ status: 'rejected' })
+        .eq('status', 'published')
+        .neq('id', id);
+      if (prevErr) throw new ApiError(prevErr.message, 400);
 
-      // Update this upload to published
+      // Replace reviewed entries for this upload_id (never duplicate rows extracted during upload)
+      const { error: delErr } = await supabase
+        .from('timetable_entries')
+        .delete()
+        .eq('upload_id', id);
+      if (delErr) throw new ApiError(delErr.message, 400);
+
+      if (entriesList.length > 0) {
+        const rows = entriesList.map((e) => {
+          const periodNum = e.period_number ? Number(e.period_number) : null;
+          const slotInfo = getPeriodSlot(periodNum);
+          const classCode = String(e.class_name || e.class_code || '').trim() || null;
+          const roomVal = String(e.room_number || e.room || '').trim() || null;
+          return {
+            upload_id: id,
+            faculty_id: e.faculty_id,
+            faculty_alias: e.faculty_alias || null,
+            day_of_week: Number(e.day_of_week),
+            period_number: periodNum,
+            start_time: slotInfo ? slotInfo.start : e.start_time,
+            end_time: slotInfo ? slotInfo.end : e.end_time,
+            course_label: e.course_label || null,
+            class_code: classCode,
+            class_name: classCode,
+            room: roomVal,
+            room_number: roomVal,
+          };
+        });
+
+        const chunkSize = 200;
+        for (let i = 0; i < rows.length; i += chunkSize) {
+          const { error: insErr } = await supabase
+            .from('timetable_entries')
+            .insert(rows.slice(i, i + chunkSize));
+          if (insErr) throw new ApiError(`Failed saving published entries: ${insErr.message}`, 400);
+        }
+      }
+
+      // Mark this upload published and update entry_count
       const { error: upErr } = await supabase
         .from('timetable_uploads')
-        .update({ status: 'published' })
+        .update({ status: 'published', entry_count: entriesList.length })
         .eq('id', id);
 
       if (upErr) throw new ApiError(upErr.message, 400);
-
-      // Insert reviewed entries
-      if (payload.entries && payload.entries.length > 0) {
-        const rows = payload.entries.map((e) => ({
-          upload_id: id,
-          faculty_id: e.faculty_id,
-          day_of_week: Number(e.day_of_week),
-          period_number: e.period_number ? Number(e.period_number) : null,
-          start_time: e.start_time,
-          end_time: e.end_time,
-          course_label: e.course_label || null,
-          class_name: e.class_name || null,
-          room_number: e.room_number || null,
-        }));
-        await supabase.from('timetable_entries').insert(rows);
-      }
 
       return { id, status: 'published' } as unknown as T;
     }

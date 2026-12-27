@@ -432,4 +432,144 @@ describe('Campus Connect API & Supabase Data Layer', () => {
       api.post('/faculty', { faculty_id: 'F101', alias_or_email: 'faculty102', display_name: 'Short ID', role: 'faculty' }),
     ).rejects.toThrow(/at least 6 characters/i);
   });
+
+  it('extracts timetable entries via backend parser on /timetables/upload and replaces entries cleanly on /publish', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'admin-1' } } as never },
+      error: null,
+    });
+
+    const insertedTimetableRows: Array<Record<string, unknown>> = [];
+    const deletedUploadIds: string[] = [];
+    const uploadStatusUpdates: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          page_count: 2,
+          entry_count: 2,
+          entries: [
+            {
+              faculty_alias: 'faculty1',
+              page_number: 1,
+              day_of_week: 1,
+              period_number: 1,
+              start_time: '09:00',
+              end_time: '10:00',
+              class_code: '24S01',
+              course_label: 'DBMS',
+              room: '8301',
+            },
+            {
+              faculty_alias: 'faculty99',
+              page_number: 99,
+              day_of_week: 2,
+              period_number: 2,
+              start_time: '10:00',
+              end_time: '11:00',
+              class_code: '24S02',
+              course_label: 'OS',
+              room: '8302',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    vi.spyOn(supabase.storage, 'from').mockReturnValue({
+      upload: async () => ({ data: { path: 'timetable_test.pdf' }, error: null }),
+    } as never);
+
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'admin-1', email: 'admin@kare.ac.in', role: 'admin', display_name: 'Admin', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: async () => ({
+            data: [{ id: 'fp-uuid-1', faculty_id: 'FAC_1', faculty_alias: 'faculty1', email: 'faculty1@kare.ac.in' }],
+            error: null,
+          }),
+        } as never;
+      }
+      if (table === 'timetable_uploads') {
+        return {
+          insert: (row: Record<string, unknown>) => ({
+            select: () => ({
+              single: async () => ({ data: { id: 'upload-1', ...row }, error: null }),
+            }),
+          }),
+          update: (vals: Record<string, unknown>) => {
+            uploadStatusUpdates.push(vals);
+            return {
+              eq: () => ({
+                neq: async () => ({ error: null }),
+                then: (fn: (v: unknown) => unknown) => Promise.resolve(fn({ error: null })),
+              }),
+            };
+          },
+        } as never;
+      }
+      if (table === 'timetable_entries') {
+        return {
+          insert: async (rows: Array<Record<string, unknown>>) => {
+            insertedTimetableRows.push(...rows);
+            return { error: null };
+          },
+          delete: () => ({
+            eq: async (col: string, val: string) => {
+              if (col === 'upload_id') deletedUploadIds.push(val);
+              return { error: null };
+            },
+          }),
+        } as never;
+      }
+      return {} as never;
+    });
+
+    const form = new FormData();
+    form.append('file', new File(['%PDF-1.4'], 'tt.pdf', { type: 'application/pdf' }));
+
+    const uploaded = await api.post<{ id: string; entry_count: number; processing_message: string }>('/timetables/upload', form);
+    expect(uploaded.entry_count).toBe(1);
+    expect(uploaded.processing_message).toMatch(/Extracted 1 entries across 2 pages/i);
+    expect(uploaded.processing_message).toMatch(/1 entries skipped/i);
+    expect(insertedTimetableRows).toHaveLength(1);
+    expect(insertedTimetableRows[0]).toMatchObject({
+      upload_id: 'upload-1',
+      faculty_id: 'fp-uuid-1',
+      faculty_alias: 'faculty1',
+      class_code: '24S01',
+      room: '8301',
+      start_time: '09:00',
+      end_time: '09:50',
+    });
+
+    await api.post('/timetables/upload-1/publish', {
+      entries: [
+        {
+          faculty_id: 'fp-uuid-1',
+          faculty_alias: 'faculty1',
+          day_of_week: 1,
+          period_number: 1,
+          course_label: 'DBMS',
+          class_name: '24S01',
+          room_number: '8301',
+        },
+      ],
+    });
+    expect(deletedUploadIds).toEqual(['upload-1']);
+    expect(uploadStatusUpdates.some((u) => u.status === 'rejected')).toBe(true);
+    expect(uploadStatusUpdates.some((u) => u.status === 'published' && u.entry_count === 1)).toBe(true);
+  });
 });

@@ -572,4 +572,277 @@ describe('Campus Connect API & Supabase Data Layer', () => {
     expect(uploadStatusUpdates.some((u) => u.status === 'rejected')).toBe(true);
     expect(uploadStatusUpdates.some((u) => u.status === 'published' && u.entry_count === 1)).toBe(true);
   });
+
+  it('loads taught and free periods in /faculty/my-schedule and throws on timetable RLS/query failure', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'fac-user-1' } } as never },
+      error: null,
+    });
+
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'fac-user-1', email: 'faculty1@kare.ac.in', role: 'faculty', display_name: 'Faculty 1', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'fp-1', user_id: 'fac-user-1', faculty_id: 'FAC_1', full_name: 'Faculty 1' },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'timetable_uploads') {
+        return {
+          select: () => ({
+            eq: async () => ({ data: [{ id: 'up-pub-1' }], error: null }),
+          }),
+        } as never;
+      }
+      if (table === 'timetable_entries') {
+        return {
+          select: () => ({
+            eq: () => ({
+              in: async () => ({
+                data: [
+                  { day_of_week: 1, period_number: 1, class_code: '24S01', course_label: 'DBMS', room: '8301' },
+                  { day_of_week: 2, period_number: null, start_time: '10:00:00', class_code: '24S12', course_label: 'OS', room: '8302' },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'availability_updates') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: async () => ({
+                data: [{ id: 'av-1', day_of_week: 1, period_number: 2, status: 'Open', note: 'In cabin' }],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      return {} as never;
+    });
+
+    const sched = await api.get<{
+      grid: Array<{ day_of_week: number; periods: Array<Record<string, unknown>> }>;
+      free_slots: Array<Record<string, unknown>>;
+    }>('/faculty/my-schedule');
+
+    const day1 = sched.grid.find((d) => d.day_of_week === 1)!;
+    const day2 = sched.grid.find((d) => d.day_of_week === 2)!;
+    expect(day1.periods[0]).toMatchObject({ is_taught: true, subject: 'DBMS', class_name: '24S01' });
+    expect(day1.periods[1]).toMatchObject({ is_taught: false, status: 'Open', note: 'In cabin' });
+    expect(day2.periods[1]).toMatchObject({ is_taught: true, subject: 'OS', class_name: '24S12' });
+    expect(sched.free_slots).toHaveLength(38);
+
+    // Verify RLS / DB query failure on timetable_uploads is surfaced instead of returning 40 free periods
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'fac-user-1', email: 'faculty1@kare.ac.in', role: 'faculty', display_name: 'Faculty 1', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'fp-1', user_id: 'fac-user-1', faculty_id: 'FAC_1', full_name: 'Faculty 1' },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'timetable_uploads') {
+        return {
+          select: () => ({
+            eq: async () => ({ data: null, error: { message: 'permission denied' } }),
+          }),
+        } as never;
+      }
+      return {} as never;
+    });
+
+    await expect(api.get('/faculty/my-schedule')).rejects.toThrow(/Unable to load published timetable/i);
+  });
+
+  it('downloads storage documents with .pdf extension, proper MIME type, and deferred URL revocation', async () => {
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-doc-url');
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const rawBlob = new Blob(['%PDF-1.4 fake content'], { type: 'application/octet-stream' });
+    const downloadSpy = vi.fn().mockResolvedValue({ data: rawBlob, error: null });
+    const signedUrlSpy = vi.fn().mockResolvedValue({ data: { signedUrl: 'https://example.supabase.co/signed/leave_form.pdf' }, error: null });
+    const winOpenSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    vi.spyOn(supabase.storage, 'from').mockReturnValue({
+      download: downloadSpy,
+      createSignedUrl: signedUrlSpy,
+    } as never);
+
+    let capturedAnchorDownload = '';
+    const origAppend = document.body.appendChild.bind(document.body);
+    vi.spyOn(document.body, 'appendChild').mockImplementation((node: Node) => {
+      if (node instanceof HTMLAnchorElement) capturedAnchorDownload = node.download;
+      return origAppend(node);
+    });
+
+    await api.downloadDocument('/documents/170000_leave_form.pdf', 'Leave Form');
+    expect(downloadSpy).toHaveBeenCalledWith('170000_leave_form.pdf');
+    expect(capturedAnchorDownload).toBe('Leave Form.pdf');
+    expect(createUrlSpy).toHaveBeenCalledTimes(1);
+    const createdArg = createUrlSpy.mock.calls[0][0] as Blob;
+    expect(createdArg.type).toBe('application/pdf');
+    // Must not revoke synchronously on click
+    expect(revokeSpy).not.toHaveBeenCalled();
+
+    await api.openDocument('documents/170000_leave_form.pdf', 'Leave Form');
+    expect(signedUrlSpy).toHaveBeenCalledWith('170000_leave_form.pdf', 300);
+    expect(winOpenSpy).toHaveBeenCalledWith('https://example.supabase.co/signed/leave_form.pdf', '_blank', 'noopener,noreferrer');
+
+    // Reject non-PDF corrupt bytes cleanly when downloading a PDF
+    vi.spyOn(supabase.storage, 'from').mockReturnValue({
+      download: async () => ({ data: new Blob(['not a pdf body'], { type: 'application/pdf' }), error: null }),
+    } as never);
+    await expect(api.downloadDocument('corrupt.pdf', 'Corrupt.pdf')).rejects.toThrow(/not a valid PDF document/i);
+
+    // Reject empty or JSON error blobs cleanly
+    vi.spyOn(supabase.storage, 'from').mockReturnValue({
+      download: async () => ({ data: new Blob(['{"error":"Object not found"}'], { type: 'application/json' }), error: null }),
+    } as never);
+    await expect(api.downloadDocument('missing.pdf', 'Missing')).rejects.toThrow(/Object not found/i);
+  });
+
+  it('supports editing and deleting procedures and documents (with storage cleanup)', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'hod-1' } } as never },
+      error: null,
+    });
+
+    const removedPaths: string[][] = [];
+    const uploadedPaths: string[] = [];
+    const deletedTables: string[] = [];
+
+    vi.spyOn(supabase.storage, 'from').mockReturnValue({
+      upload: async (path: string) => {
+        uploadedPaths.push(path);
+        return { error: null };
+      },
+      remove: async (paths: string[]) => {
+        removedPaths.push(paths);
+        return { error: null };
+      },
+    } as never);
+
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'hod-1', email: 'hod@kare.ac.in', role: 'hod', display_name: 'HOD', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'procedures') {
+        return {
+          update: (vals: Record<string, unknown>) => ({
+            eq: () => ({
+              select: () => ({
+                single: async () => ({ data: { id: 'proc-1', ...vals }, error: null }),
+              }),
+            }),
+          }),
+          delete: () => ({
+            eq: async () => {
+              deletedTables.push('procedures');
+              return { error: null };
+            },
+          }),
+        } as never;
+      }
+      if (table === 'documents') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'doc-1', storage_path: 'old_calendar.pdf' },
+                error: null,
+              }),
+            }),
+          }),
+          update: (vals: Record<string, unknown>) => ({
+            eq: () => ({
+              select: () => ({
+                single: async () => ({ data: { id: 'doc-1', ...vals }, error: null }),
+              }),
+            }),
+          }),
+          delete: () => ({
+            eq: async () => {
+              deletedTables.push('documents');
+              return { error: null };
+            },
+          }),
+        } as never;
+      }
+      return {} as never;
+    });
+
+    const updatedProc = await api.patch<{ title: string }>('/procedures/proc-1', {
+      title: 'Updated Bonafide',
+      category: 'Certificate',
+      description: 'Updated desc',
+      steps: ['Step 1'],
+      required_documents: ['ID Card'],
+    });
+    expect(updatedProc.title).toBe('Updated Bonafide');
+
+    await api.delete('/procedures/proc-1');
+    expect(deletedTables).toContain('procedures');
+
+    const docForm = new FormData();
+    docForm.append('title', 'Updated Calendar');
+    docForm.append('category', 'Calendar');
+    docForm.append('description', '2026-27');
+    docForm.append('file', new File(['%PDF-1.4 new'], 'new_calendar.pdf', { type: 'application/pdf' }));
+    const updatedDoc = await api.patch<{ title: string; original_filename: string }>('/documents/doc-1', docForm);
+    expect(updatedDoc.title).toBe('Updated Calendar');
+    expect(updatedDoc.original_filename).toBe('new_calendar.pdf');
+    expect(uploadedPaths).toHaveLength(1);
+    expect(removedPaths).toContainEqual(['old_calendar.pdf']);
+
+    await api.delete('/documents/doc-1');
+    expect(deletedTables).toContain('documents');
+    expect(removedPaths).toHaveLength(2);
+  });
 });

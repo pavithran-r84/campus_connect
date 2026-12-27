@@ -10,7 +10,7 @@ import {
   getAcademicYearLabel,
   isBatchGraduated,
 } from './batchUtils';
-import { formatPeriodRange, getDayName, getPeriodSlot, PERIOD_SLOTS, SCHEDULE_DAYS } from './scheduleConfig';
+import { getPeriodSlot, PERIOD_SLOTS, SCHEDULE_DAYS } from './scheduleConfig';
 import { supabase } from './supabase';
 
 type LoadState<T> = { loading: boolean; error: string; data: T };
@@ -307,7 +307,7 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
           ))}
         </nav>
         <div className="sidebar-bottom">
-          {user.role !== 'admin' && (
+          {(user.role === 'student' || user.role === 'faculty') && (
             <div className="sidebar-help">
               <span className="help-symbol">?</span>
               <span><b>Need assistance?</b><small>Search CSE records</small></span>
@@ -454,22 +454,26 @@ function OverviewPage({ user }: { user: User }) {
         description="CSE Department centralized information, verified schedules, and official procedures."
       />
 
-      <form className="dashboard-search" onSubmit={(e) => { e.preventDefault(); if (searchQuery.trim()) navigate(`/app/search?q=${encodeURIComponent(searchQuery.trim())}`); }}>
-        <input
-          aria-label="Search departmental information"
-          placeholder="Search faculty, in-charges, procedures, or documents..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-        />
-        <button className="button button-primary" disabled={!searchQuery.trim()}>Search <span>⌕</span></button>
-      </form>
+      {(user.role === 'student' || user.role === 'faculty') && (
+        <form className="dashboard-search" onSubmit={(e) => { e.preventDefault(); if (searchQuery.trim()) navigate(`/app/search?q=${encodeURIComponent(searchQuery.trim())}`); }}>
+          <input
+            aria-label="Search departmental information"
+            placeholder="Search faculty, in-charges, procedures, or documents..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <button className="button button-primary" disabled={!searchQuery.trim()}>Search <span>⌕</span></button>
+        </form>
+      )}
 
       <section className="welcome-card">
         <div>
           <p className="eyebrow">CAMPUS CONNECT · CSE</p>
           <h2>Department information.<br /><em>All in one place.</em></h2>
           <p>Explore verified faculty profiles, departmental procedures, documents, and real-time availability.</p>
-          <Link to="/app/search?assistant=1" className="button button-light">Ask Campus Connect <span>→</span></Link>
+          {(user.role === 'student' || user.role === 'faculty') && (
+            <Link to="/app/search?assistant=1" className="button button-light">Ask Campus Connect <span>→</span></Link>
+          )}
         </div>
         <div className="welcome-graphic" aria-hidden="true">
           <span className="graphic-ring ring-a" />
@@ -494,8 +498,18 @@ function OverviewPage({ user }: { user: User }) {
           <LoadingState label="Loading department data…" />
         ) : (
           <div className="metric-grid">
-            <MetricCard icon="◉" label="Department staff" count={counts.active_faculty} href={user.role === 'student' ? '/app/my-faculty' : '/app/in-charges'} />
-            <MetricCard icon="🎓" label="Enrolled students" count={counts.active_students} href={user.role === 'hod' || user.role === 'admin' ? '/app/staff-students' : '/app/overview'} />
+            <MetricCard
+              icon="◉"
+              label="Department staff"
+              count={counts.active_faculty}
+              href={user.role === 'admin' ? '/app/admin-directory?tab=faculty' : user.role === 'hod' ? '/app/in-charges' : undefined}
+            />
+            <MetricCard
+              icon="🎓"
+              label="Enrolled students"
+              count={counts.active_students}
+              href={user.role === 'admin' ? '/app/admin-directory?tab=students' : user.role === 'hod' ? '/app/staff-students' : undefined}
+            />
             <MetricCard icon="✳" label="Official procedures" count={counts.active_procedures} href="/app/procedures" />
             <MetricCard icon="▧" label="Department documents" count={counts.active_documents} href="/app/documents" />
           </div>
@@ -530,13 +544,21 @@ function OverviewPage({ user }: { user: User }) {
   );
 }
 
-function MetricCard({ icon, label, count, href }: { icon: string; label: string; count: number; href: string }) {
-  return (
-    <Link to={href} className="metric-card">
+function MetricCard({ icon, label, count, href }: { icon: string; label: string; count: number; href?: string }) {
+  const content = (
+    <>
       <span className="metric-icon">{icon}</span>
       <span className="metric-count">{count}</span>
       <span className="metric-label">{label}</span>
-      <span className="metric-link">Open details <span>↗</span></span>
+      {href ? <span className="metric-link">Open details <span>↗</span></span> : null}
+    </>
+  );
+  if (!href) {
+    return <div className="metric-card">{content}</div>;
+  }
+  return (
+    <Link to={href} className="metric-card">
+      {content}
     </Link>
   );
 }
@@ -552,44 +574,6 @@ type StudentClassInfo = {
   academic_year?: string;
   section: string | null;
 };
-
-function FreePeriodsPreview({ isHod, freePeriods }: { isHod: boolean; freePeriods: RecordItem[] }) {
-  if (isHod) {
-    return (
-      <p className="muted" style={{ fontSize: 11, marginTop: 12 }}>
-        For appointments with the HOD, please submit an official request through the departmental office.
-      </p>
-    );
-  }
-  return (
-    <>
-      <h4 style={{ margin: '14px 0 8px', fontSize: 13, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
-        Free Periods & Availability
-      </h4>
-      {freePeriods.length === 0 ? (
-        <p className="muted" style={{ fontSize: 11 }}>No free timetable periods recorded.</p>
-      ) : (
-        <div style={{ display: 'grid', gap: 6, maxHeight: 220, overflowY: 'auto' }}>
-          {freePeriods.map((slot, idx) => {
-            const isAvailable = slot.status === 'Open';
-            const isBusy = slot.status === 'Busy';
-            return (
-              <div key={idx} style={{ padding: '6px 8px', background: 'var(--bg-secondary)', borderRadius: 6, fontSize: 11 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <b>{String(slot.day)} · Period {String(slot.period)} ({String(slot.time)})</b>
-                  <span className={isAvailable ? 'badge-open' : isBusy ? 'badge-busy' : 'badge-neutral'}>
-                    {String(slot.status)}
-                  </span>
-                </div>
-                {slot.note ? <p style={{ margin: '3px 0 0', color: 'var(--text-secondary)' }}>Note: {String(slot.note)}</p> : null}
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </>
-  );
-}
 
 function StudentMyFacultyPage() {
   const [state, setState] = useState<LoadState<{ class_info: StudentClassInfo | null; faculty: RecordItem[] }>>({
@@ -695,6 +679,7 @@ function StudentMyFacultyPage() {
 function StudentFacultyAvailabilityPage() {
   const [state, setState] = useState<LoadState<RecordItem[]>>({ loading: true, error: '', data: [] });
   const [search, setSearch] = useState('');
+  const [selectedFacId, setSelectedFacId] = useState<string | null>(null);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setState((s) => ({ ...s, loading: true, error: '' }));
@@ -724,6 +709,15 @@ function StudentFacultyAvailabilityPage() {
     };
   }, [load]);
 
+  useEffect(() => {
+    if (!selectedFacId) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedFacId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedFacId]);
+
   const q = search.trim().toLowerCase();
   const filtered = q
     ? state.data.filter((f) => {
@@ -734,6 +728,10 @@ function StudentFacultyAvailabilityPage() {
         return fps.some((s) => `${s.day} ${s.status} ${s.note || ''}`.toLowerCase().includes(q));
       })
     : state.data;
+
+  const selectedFac = selectedFacId
+    ? state.data.find((f) => String(f.id) === selectedFacId) || null
+    : null;
 
   return (
     <>
@@ -774,6 +772,7 @@ function StudentFacultyAvailabilityPage() {
           {filtered.map((fac) => {
             const isHod = Boolean(fac.is_hod);
             const freePeriods = Array.isArray(fac.free_periods) ? (fac.free_periods as RecordItem[]) : [];
+            const openCount = freePeriods.filter((s) => s.status === 'Open').length;
             const hodStatus = String(fac.hod_cabin_status || 'Not available in cabin');
             const isInCabin = hodStatus === 'In cabin';
 
@@ -824,11 +823,125 @@ function StudentFacultyAvailabilityPage() {
                     ) : null}
                   </div>
                 ) : (
-                  <FreePeriodsPreview isHod={false} freePeriods={freePeriods} />
+                  <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)', display: 'grid', gap: 8 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
+                      <span className="muted">{freePeriods.length} free periods/wk</span>
+                      <span className={openCount > 0 ? 'badge-open' : 'badge-neutral'}>
+                        {openCount > 0 ? `${openCount} Open` : 'Check chart'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="button button-outline"
+                      style={{ width: '100%' }}
+                      onClick={() => setSelectedFacId(String(fac.id))}
+                    >
+                      Free Periods &amp; Availability ↗
+                    </button>
+                  </div>
                 )}
               </article>
             );
           })}
+        </div>
+      )}
+
+      {selectedFac && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setSelectedFacId(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${String(selectedFac.name)} Free Periods Chart`}
+            className="modal-dialog modal-dialog-wide"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {(() => {
+              const freePeriods = Array.isArray(selectedFac.free_periods) ? (selectedFac.free_periods as RecordItem[]) : [];
+              return (
+                <>
+                  <div className="section-title-row" style={{ marginBottom: 14 }}>
+                    <div>
+                      <p className="eyebrow" style={{ margin: 0 }}>FREE PERIODS &amp; AVAILABILITY CHART</p>
+                      <h2 style={{ margin: '4px 0 0' }}>{String(selectedFac.name)}</h2>
+                      <small className="muted">
+                        {String(selectedFac.designation || 'Faculty')} · Cabin {String(selectedFac.cabin || '—')} · Office Hours: {String(selectedFac.office_hours || '—')}
+                      </small>
+                    </div>
+                    <button type="button" className="text-button" onClick={() => setSelectedFacId(null)}>
+                      ✕ Close
+                    </button>
+                  </div>
+
+                  {freePeriods.length === 0 ? (
+                    <EmptyState icon="⏱" title="No free periods recorded" message="No free timetable slots are currently recorded for this faculty member." />
+                  ) : (
+                    <div className="timetable-grid-wrap">
+                      <table className="timetable-grid-table">
+                        <thead>
+                          <tr>
+                            <th>Day</th>
+                            {PERIOD_SLOTS.map((slot) => (
+                              <th key={slot.period}>
+                                Period {slot.period}
+                                <small style={{ display: 'block', fontWeight: 400, color: 'var(--muted)' }}>
+                                  {slot.start}-{slot.end}
+                                </small>
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {SCHEDULE_DAYS.map((dayCfg) => (
+                            <tr key={dayCfg.day_of_week}>
+                              <td>{dayCfg.name}</td>
+                              {PERIOD_SLOTS.map((slot) => {
+                                const freeSlot = freePeriods.find(
+                                  (fp) =>
+                                    (Number(fp.day_of_week) === dayCfg.day_of_week || String(fp.day) === dayCfg.name) &&
+                                    Number(fp.period) === slot.period,
+                                );
+                                if (!freeSlot) {
+                                  return (
+                                    <td key={slot.period}>
+                                      <div className="slot-card" style={{ opacity: 0.55 }}>
+                                        <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>In Class</span>
+                                      </div>
+                                    </td>
+                                  );
+                                }
+                                const isAvailable = freeSlot.status === 'Open';
+                                const isBusy = freeSlot.status === 'Busy';
+                                return (
+                                  <td key={slot.period}>
+                                    <div className="slot-card slot-free">
+                                      <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>FREE PERIOD</span>
+                                      <div style={{ marginTop: 4 }}>
+                                        <span className={isAvailable ? 'badge-open' : isBusy ? 'badge-busy' : 'badge-neutral'}>
+                                          {String(freeSlot.status)}
+                                        </span>
+                                      </div>
+                                      {freeSlot.note ? (
+                                        <small style={{ display: 'block', marginTop: 4, color: 'var(--text-secondary)' }}>
+                                          {String(freeSlot.note)}
+                                        </small>
+                                      ) : null}
+                                    </div>
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
         </div>
       )}
     </>
@@ -1049,6 +1162,7 @@ function ProceduresPage() {
 function DocumentsPage({ user }: { user: User }) {
   const [items, setItems] = useState<LoadState<RecordItem[]>>({ loading: true, error: '', data: [] });
   const [notice, setNotice] = useState('');
+  const [actionError, setActionError] = useState('');
 
   const load = useCallback(async () => {
     setItems((s) => ({ ...s, loading: true, error: '' }));
@@ -1064,12 +1178,35 @@ function DocumentsPage({ user }: { user: User }) {
 
   const download = async (doc: RecordItem) => {
     if (!doc.storage_path) return;
+    setActionError('');
     try {
       setNotice('Preparing download…');
-      await api.downloadDocument(String(doc.storage_path), String(doc.original_filename || doc.title || 'document.pdf'));
+      await api.downloadDocument(
+        String(doc.storage_path),
+        String(doc.original_filename || doc.title || 'document.pdf'),
+        typeof doc.mime_type === 'string' ? doc.mime_type : undefined,
+      );
       setNotice('');
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Download failed.');
+      setNotice('');
+      setActionError(err instanceof Error ? err.message : 'Download failed.');
+    }
+  };
+
+  const openDoc = async (doc: RecordItem) => {
+    if (!doc.storage_path) return;
+    setActionError('');
+    try {
+      setNotice('Opening document…');
+      await api.openDocument(
+        String(doc.storage_path),
+        String(doc.original_filename || doc.title || 'document.pdf'),
+        typeof doc.mime_type === 'string' ? doc.mime_type : undefined,
+      );
+      setNotice('');
+    } catch (err) {
+      setNotice('');
+      setActionError(err instanceof Error ? err.message : 'Unable to open document.');
     }
   };
 
@@ -1087,6 +1224,7 @@ function DocumentsPage({ user }: { user: User }) {
       />
 
       {notice && <div className="notice" role="status">{notice}</div>}
+      {actionError && <div className="alert alert-error" role="alert">{actionError}</div>}
 
       {items.loading ? (
         <LoadingState label="Loading documents…" />
@@ -1107,9 +1245,14 @@ function DocumentsPage({ user }: { user: User }) {
                 <h3>{recordTitle(doc)} <span className="badge">{String(doc.category)}</span></h3>
                 <p>{displayValue(doc.description)}</p>
               </div>
-              <button className="button button-primary" onClick={() => void download(doc)}>
-                Download ↓
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                <button type="button" className="button button-outline" onClick={() => void openDoc(doc)}>
+                  View ↗
+                </button>
+                <button type="button" className="button button-primary" onClick={() => void download(doc)}>
+                  Download ↓
+                </button>
+              </div>
             </article>
           ))}
         </div>
@@ -2708,6 +2851,7 @@ function ManageResourcesPage() {
   const [documents, setDocuments] = useState<RecordItem[]>([]);
   const [facultyList, setFacultyList] = useState<RecordItem[]>([]);
   const [notice, setNotice] = useState('');
+  const [actionError, setActionError] = useState('');
   const [showProcForm, setShowProcForm] = useState(false);
   const [showDocForm, setShowDocForm] = useState(false);
 
@@ -2724,6 +2868,22 @@ function ManageResourcesPage() {
   const [dTitle, setDTitle] = useState('');
   const [dCategory, setDCategory] = useState('Regulations');
   const [dDesc, setDDesc] = useState('');
+
+  // Edit Procedure modal state
+  const [editingProc, setEditingProc] = useState<RecordItem | null>(null);
+  const [epTitle, setEpTitle] = useState('');
+  const [epCategory, setEpCategory] = useState('Certificate');
+  const [epDesc, setEpDesc] = useState('');
+  const [epSteps, setEpSteps] = useState('');
+  const [epDocs, setEpDocs] = useState('');
+  const [epFacId, setEpFacId] = useState('');
+
+  // Edit Document modal state
+  const [editingDoc, setEditingDoc] = useState<RecordItem | null>(null);
+  const [edTitle, setEdTitle] = useState('');
+  const [edCategory, setEdCategory] = useState('Regulations');
+  const [edDesc, setEdDesc] = useState('');
+  const [edFile, setEdFile] = useState<File | null>(null);
 
   const [busy, setBusy] = useState(false);
 
@@ -2744,10 +2904,23 @@ function ManageResourcesPage() {
 
   useEffect(() => { void load(); }, [load]);
 
+  useEffect(() => {
+    if (!editingProc && !editingDoc) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        setEditingProc(null);
+        setEditingDoc(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingProc, editingDoc, busy]);
+
   const createProcedure = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setNotice('');
+    setActionError('');
     try {
       const stepsArr = pSteps.split('\n').map((s) => s.trim()).filter(Boolean);
       const docsArr = pDocs.split(',').map((d) => d.trim()).filter(Boolean);
@@ -2766,7 +2939,47 @@ function ManageResourcesPage() {
       setPTitle(''); setPDesc(''); setPSteps(''); setPDocs(''); setPFacId('');
       await load();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Unable to create procedure.');
+      setActionError(err instanceof Error ? err.message : 'Unable to create procedure.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openEditProcedure = (proc: RecordItem) => {
+    setActionError('');
+    setNotice('');
+    setEditingDoc(null);
+    setEditingProc(proc);
+    setEpTitle(String(proc.title || ''));
+    setEpCategory(String(proc.category || 'Certificate'));
+    setEpDesc(String(proc.description || ''));
+    setEpSteps(Array.isArray(proc.steps) ? (proc.steps as unknown[]).map(String).join('\n') : '');
+    setEpDocs(Array.isArray(proc.required_documents) ? (proc.required_documents as unknown[]).map(String).join(', ') : '');
+    setEpFacId(proc.responsible_faculty_id ? String(proc.responsible_faculty_id) : '');
+  };
+
+  const saveEditProcedure = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingProc?.id) return;
+    setBusy(true);
+    setNotice('');
+    setActionError('');
+    try {
+      const stepsArr = epSteps.split('\n').map((s) => s.trim()).filter(Boolean);
+      const docsArr = epDocs.split(',').map((d) => d.trim()).filter(Boolean);
+      await api.patch(`/procedures/${editingProc.id}`, {
+        title: epTitle,
+        category: epCategory,
+        description: epDesc,
+        steps: stepsArr,
+        required_documents: docsArr,
+        responsible_faculty_id: epFacId || undefined,
+      });
+      setNotice('Procedure updated successfully.');
+      setEditingProc(null);
+      await load();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to update procedure.');
     } finally {
       setBusy(false);
     }
@@ -2777,6 +2990,7 @@ function ManageResourcesPage() {
     if (!dFile) return;
     setBusy(true);
     setNotice('');
+    setActionError('');
     try {
       const form = new FormData();
       form.append('file', dFile);
@@ -2790,31 +3004,120 @@ function ManageResourcesPage() {
       setDFile(null); setDTitle(''); setDDesc('');
       await load();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Unable to upload document.');
+      setActionError(err instanceof Error ? err.message : 'Unable to upload document.');
     } finally {
       setBusy(false);
     }
   };
 
-  const archiveProcedure = async (id: string | number) => {
-    if (!window.confirm('Archive this procedure?')) return;
+  const openEditDocument = (doc: RecordItem) => {
+    setActionError('');
+    setNotice('');
+    setEditingProc(null);
+    setEditingDoc(doc);
+    setEdTitle(String(doc.title || ''));
+    setEdCategory(String(doc.category || 'Regulations'));
+    setEdDesc(String(doc.description || ''));
+    setEdFile(null);
+  };
+
+  const saveEditDocument = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingDoc?.id) return;
+    setBusy(true);
+    setNotice('');
+    setActionError('');
     try {
-      await api.patch(`/procedures/${id}/archive`, {});
-      setNotice('Procedure archived.');
+      if (edFile) {
+        const form = new FormData();
+        form.append('title', edTitle);
+        form.append('category', edCategory);
+        form.append('description', edDesc);
+        form.append('file', edFile);
+        await api.patch(`/documents/${editingDoc.id}`, form);
+      } else {
+        await api.patch(`/documents/${editingDoc.id}`, {
+          title: edTitle,
+          category: edCategory,
+          description: edDesc,
+        });
+      }
+      setNotice('Document updated successfully.');
+      setEditingDoc(null);
+      setEdFile(null);
       await load();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Failed to archive.');
+      setActionError(err instanceof Error ? err.message : 'Unable to update document.');
+    } finally {
+      setBusy(false);
     }
   };
 
-  const archiveDocument = async (id: string | number) => {
-    if (!window.confirm('Archive this document?')) return;
+  const handleDownloadDoc = async (doc: RecordItem) => {
+    if (!doc.storage_path) return;
+    setActionError('');
+    setNotice('Preparing download…');
     try {
-      await api.patch(`/documents/${id}/archive`, {});
-      setNotice('Document archived.');
+      await api.downloadDocument(
+        String(doc.storage_path),
+        String(doc.original_filename || doc.title || 'document.pdf'),
+        typeof doc.mime_type === 'string' ? doc.mime_type : undefined,
+      );
+      setNotice('');
+    } catch (err) {
+      setNotice('');
+      setActionError(err instanceof Error ? err.message : 'Download failed.');
+    }
+  };
+
+  const handleOpenDoc = async (doc: RecordItem) => {
+    if (!doc.storage_path) return;
+    setActionError('');
+    setNotice('Opening document…');
+    try {
+      await api.openDocument(
+        String(doc.storage_path),
+        String(doc.original_filename || doc.title || 'document.pdf'),
+        typeof doc.mime_type === 'string' ? doc.mime_type : undefined,
+      );
+      setNotice('');
+    } catch (err) {
+      setNotice('');
+      setActionError(err instanceof Error ? err.message : 'Unable to open document.');
+    }
+  };
+
+  const deleteProcedure = async (proc: RecordItem) => {
+    if (!proc.id) return;
+    if (!window.confirm(`Delete procedure "${recordTitle(proc)}"? This cannot be undone.`)) return;
+    setBusy(true);
+    setActionError('');
+    setNotice('');
+    try {
+      await api.delete(`/procedures/${proc.id}`);
+      setNotice('Procedure deleted.');
       await load();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Failed to archive.');
+      setActionError(err instanceof Error ? err.message : 'Failed to delete procedure.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteDocument = async (doc: RecordItem) => {
+    if (!doc.id) return;
+    if (!window.confirm(`Delete document "${recordTitle(doc)}"? This cannot be undone.`)) return;
+    setBusy(true);
+    setActionError('');
+    setNotice('');
+    try {
+      await api.delete(`/documents/${doc.id}`);
+      setNotice('Document deleted.');
+      await load();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to delete document.');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -2823,10 +3126,11 @@ function ManageResourcesPage() {
       <PageHeading
         eyebrow="RESOURCE MANAGEMENT"
         title="Procedures & Documents Management"
-        description="Publish, update, or archive official departmental procedures and documents."
+        description="Publish, edit, or delete official departmental procedures and documents."
       />
 
       {notice && <div className="notice" role="status">{notice}</div>}
+      {actionError && <div className="alert alert-error" role="alert">{actionError}</div>}
 
       <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
         <button
@@ -2910,9 +3214,14 @@ function ManageResourcesPage() {
                   <h3>{recordTitle(p)} <span className="badge">{String(p.category)}</span></h3>
                   <p>{displayValue(p.description)}</p>
                 </div>
-                <button className="text-button danger-text" onClick={() => p.id && void archiveProcedure(p.id)}>
-                  Archive
-                </button>
+                <div style={{ display: 'flex', gap: 8, flexShrink: 0, alignItems: 'center' }}>
+                  <button type="button" className="button button-outline" disabled={busy} onClick={() => openEditProcedure(p)}>
+                    Edit
+                  </button>
+                  <button type="button" className="text-button danger-text" disabled={busy} onClick={() => void deleteProcedure(p)}>
+                    Delete
+                  </button>
+                </div>
               </article>
             ))}
           </div>
@@ -2971,16 +3280,159 @@ function ManageResourcesPage() {
                   <h3>{recordTitle(d)} <span className="badge">{String(d.category)}</span></h3>
                   <p>{displayValue(d.description)}</p>
                 </div>
-                <button className="button button-outline" onClick={() => d.storage_path && void api.downloadDocument(String(d.storage_path), String(d.original_filename || 'document.pdf'))}>
-                  Download ↓
-                </button>
-                <button className="text-button danger-text" onClick={() => d.id && void archiveDocument(d.id)}>
-                  Archive
-                </button>
+                <div style={{ display: 'flex', gap: 8, flexShrink: 0, alignItems: 'center' }}>
+                  <button type="button" className="button button-outline" onClick={() => void handleOpenDoc(d)}>
+                    View ↗
+                  </button>
+                  <button type="button" className="button button-outline" onClick={() => void handleDownloadDoc(d)}>
+                    Download ↓
+                  </button>
+                  <button type="button" className="button button-outline" disabled={busy} onClick={() => openEditDocument(d)}>
+                    Edit
+                  </button>
+                  <button type="button" className="text-button danger-text" disabled={busy} onClick={() => void deleteDocument(d)}>
+                    Delete
+                  </button>
+                </div>
               </article>
             ))}
           </div>
         </section>
+      )}
+
+      {editingProc && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!busy) setEditingProc(null);
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="Edit Procedure"
+            className="modal-dialog"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={saveEditProcedure}
+          >
+            <div className="section-title-row" style={{ marginBottom: 14 }}>
+              <div>
+                <p className="eyebrow" style={{ margin: 0 }}>EDIT PROCEDURE</p>
+                <h3 style={{ margin: '4px 0 0' }}>{recordTitle(editingProc)}</h3>
+              </div>
+              <button type="button" className="text-button" disabled={busy} onClick={() => setEditingProc(null)}>
+                Cancel ✕
+              </button>
+            </div>
+            <div className="form-grid">
+              <label>
+                Procedure Title
+                <input required value={epTitle} onChange={(e) => setEpTitle(e.target.value)} />
+              </label>
+              <label>
+                Category
+                <select value={epCategory} onChange={(e) => setEpCategory(e.target.value)}>
+                  <option value="Certificate">Certificate</option>
+                  <option value="Permission">Permission / OD</option>
+                  <option value="Leave">Leave Request</option>
+                  <option value="Exam">Examination</option>
+                  <option value="General">General</option>
+                </select>
+              </label>
+              <label className="field-wide">
+                Description
+                <input value={epDesc} onChange={(e) => setEpDesc(e.target.value)} />
+              </label>
+              <label className="field-wide">
+                Steps (One per line)
+                <textarea rows={3} value={epSteps} onChange={(e) => setEpSteps(e.target.value)} />
+              </label>
+              <label>
+                Required Documents (comma separated)
+                <input value={epDocs} onChange={(e) => setEpDocs(e.target.value)} />
+              </label>
+              <label>
+                Who to approach (Faculty in charge)
+                <select value={epFacId} onChange={(e) => setEpFacId(e.target.value)}>
+                  <option value="">Department Office (Default)</option>
+                  {facultyList.map((f) => (
+                    <option key={String(f.id)} value={String(f.id)}>
+                      {String(f.full_name)} ({String(f.cabin || 'Cabin —')})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 18 }}>
+              <button type="button" className="button button-outline" disabled={busy} onClick={() => setEditingProc(null)}>
+                Cancel
+              </button>
+              <button className="button button-primary" disabled={busy}>
+                {busy ? 'Saving…' : 'Save Procedure'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {editingDoc && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!busy) setEditingDoc(null);
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="Edit Document"
+            className="modal-dialog"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={saveEditDocument}
+          >
+            <div className="section-title-row" style={{ marginBottom: 14 }}>
+              <div>
+                <p className="eyebrow" style={{ margin: 0 }}>EDIT DOCUMENT</p>
+                <h3 style={{ margin: '4px 0 0' }}>{recordTitle(editingDoc)}</h3>
+              </div>
+              <button type="button" className="text-button" disabled={busy} onClick={() => setEditingDoc(null)}>
+                Cancel ✕
+              </button>
+            </div>
+            <div className="form-grid">
+              <label>
+                Document Title
+                <input required value={edTitle} onChange={(e) => setEdTitle(e.target.value)} />
+              </label>
+              <label>
+                Category
+                <select value={edCategory} onChange={(e) => setEdCategory(e.target.value)}>
+                  <option value="Regulations">Regulations</option>
+                  <option value="Syllabus">Syllabus</option>
+                  <option value="Calendar">Academic Calendar</option>
+                  <option value="Form">Official Form</option>
+                  <option value="General">General</option>
+                </select>
+              </label>
+              <label className="field-wide">
+                Description
+                <input value={edDesc} onChange={(e) => setEdDesc(e.target.value)} />
+              </label>
+              <label className="field-wide">
+                Replace PDF Document (optional — current: {String(editingDoc.original_filename || 'stored PDF')})
+                <input type="file" accept=".pdf,application/pdf" onChange={(e) => setEdFile(e.target.files?.[0] || null)} />
+              </label>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 18 }}>
+              <button type="button" className="button button-outline" disabled={busy} onClick={() => setEditingDoc(null)}>
+                Cancel
+              </button>
+              <button className="button button-primary" disabled={busy}>
+                {busy ? 'Saving…' : 'Save Document'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </>
   );
@@ -2990,9 +3442,18 @@ function ManageResourcesPage() {
 // SECTION E1: ADMIN DIRECTORY PAGE
 // --------------------------------------------------------------------
 function AdminDirectoryPage() {
-  const [tab, setTab] = useState<'faculty' | 'students'>('faculty');
+  const [searchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab') === 'students' ? 'students' : 'faculty';
+  const [tab, setTab] = useState<'faculty' | 'students'>(initialTab);
   const [faculty, setFaculty] = useState<RecordItem[]>([]);
   const [students, setStudents] = useState<RecordItem[]>([]);
+
+  useEffect(() => {
+    const paramTab = searchParams.get('tab');
+    if (paramTab === 'students' || paramTab === 'faculty') {
+      setTab(paramTab);
+    }
+  }, [searchParams]);
   const [dirSearch, setDirSearch] = useState('');
   const [panelMode, setPanelMode] = useState<'none' | 'bulk' | 'single'>('none');
   const [notice, setNotice] = useState('');
@@ -4002,6 +4463,7 @@ function AdminTimetablePage({ user: _user }: { user?: User }) {
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [lastUploadedId, setLastUploadedId] = useState('');
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
@@ -4021,16 +4483,18 @@ function AdminTimetablePage({ user: _user }: { user?: User }) {
     if (!file) return;
     setBusy(true);
     setMessage('');
+    setLastUploadedId('');
     setError('');
     try {
       const form = new FormData();
       form.append('file', file);
       const uploaded = await api.post<RecordItem>('/timetables/upload', form);
-      setMessage(
+      const msgText =
         typeof uploaded?.processing_message === 'string' && uploaded.processing_message
           ? uploaded.processing_message
-          : 'Timetable PDF uploaded. Ready for review and schedule publication.',
-      );
+          : 'Timetable PDF uploaded.';
+      setMessage(`${msgText} Open Review & Publish to make it live for faculty and students.`);
+      setLastUploadedId(uploaded?.id ? String(uploaded.id) : '');
       setFile(null);
       await load();
     } catch (err) {
@@ -4048,7 +4512,16 @@ function AdminTimetablePage({ user: _user }: { user?: User }) {
         description="Upload official timetable PDFs, review class slots, and publish verified departmental schedules."
       />
 
-      {message && <div className="notice" role="status">{message}</div>}
+      {message && (
+        <div className="notice" role="status" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <span>{message}</span>
+          {lastUploadedId && (
+            <Link className="button button-primary" to={`/app/timetable/${lastUploadedId}`}>
+              Review &amp; Publish →
+            </Link>
+          )}
+        </div>
+      )}
       {error && <div className="alert alert-error" role="alert">{error}</div>}
 
       <form className="upload-panel timetable-upload" onSubmit={upload}>
@@ -4103,6 +4576,7 @@ function TimetableReview({ user }: { user: User }) {
   const { id = '' } = useParams();
   const [item, setItem] = useState<LoadState<RecordItem | null>>({ loading: true, error: '', data: null });
   const [entries, setEntries] = useState<RecordItem[]>([]);
+  const [selectedFacultyKey, setSelectedFacultyKey] = useState<string>('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const canPublish = user.role === 'admin';
@@ -4119,6 +4593,35 @@ function TimetableReview({ user }: { user: User }) {
   }, [id]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const facultyGroups = (() => {
+    const groups = new Map<string, { key: string; label: string; count: number }>();
+    entries.forEach((e) => {
+      const key = String(e.faculty_id || e.faculty_alias || e.faculty_name || 'unknown');
+      const namePart = String(e.faculty_name || e.faculty_alias || e.faculty_id || 'Faculty');
+      const codePart = e.faculty_code ? ` (${String(e.faculty_code)})` : e.faculty_alias ? ` (${String(e.faculty_alias)})` : '';
+      const existing = groups.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        groups.set(key, { key, label: `${namePart}${codePart}`, count: 1 });
+      }
+    });
+    return Array.from(groups.values()).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+  })();
+
+  useEffect(() => {
+    if (facultyGroups.length === 0) {
+      if (selectedFacultyKey) setSelectedFacultyKey('');
+      return;
+    }
+    if (!facultyGroups.some((g) => g.key === selectedFacultyKey)) {
+      setSelectedFacultyKey(facultyGroups[0].key);
+    }
+  }, [facultyGroups, selectedFacultyKey]);
+
+  const activeGroupIdx = Math.max(0, facultyGroups.findIndex((g) => g.key === selectedFacultyKey));
+  const activeFacultyKey = facultyGroups[activeGroupIdx]?.key || '';
 
   const editEntry = (index: number, key: string, value: string | number) => {
     setEntries((current) =>
@@ -4163,7 +4666,7 @@ function TimetableReview({ user }: { user: User }) {
       <PageHeading
         eyebrow="SCHEDULE REVIEW"
         title="Review Timetable"
-        description="Verify extracted class and slot entries before publishing."
+        description="Verify extracted weekly timetable charts per faculty before publishing."
         action={<Link className="button button-outline" to="/app/timetable">← Back to timetables</Link>}
       />
 
@@ -4184,101 +4687,138 @@ function TimetableReview({ user }: { user: User }) {
           {entries.length === 0 ? (
             <EmptyState icon="▦" title="No entries extracted" message="Please review the uploaded PDF." />
           ) : (
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Faculty</th>
-                    <th>Day</th>
-                    <th>Period</th>
-                    <th>Time</th>
-                    <th>Course</th>
-                    <th>Class</th>
-                    <th>Room</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {entries.map((entry, index) => {
-                    const dayNum = Number(entry.day_of_week);
-                    const periodNum = Number(entry.period_number);
-                    const timeText = formatPeriodRange(
-                      periodNum,
-                      entry.start_time as string | undefined,
-                      entry.end_time as string | undefined,
-                    );
-                    return (
-                      <tr key={String(entry.id ?? index)}>
-                        <td>{displayValue(entry.faculty_name || entry.faculty_id)}</td>
-                        <td>
-                          {canPublish ? (
-                            <select
-                              aria-label={`day row ${index + 1}`}
-                              value={Number.isNaN(dayNum) ? '' : dayNum}
-                              onChange={(e) => editEntry(index, 'day_of_week', e.target.value)}
-                            >
-                              {SCHEDULE_DAYS.map((d) => (
-                                <option key={d.day_of_week} value={d.day_of_week}>{d.name}</option>
-                              ))}
-                            </select>
-                          ) : (
-                            getDayName(dayNum) || displayValue(entry.day_of_week)
-                          )}
-                        </td>
-                        <td>
-                          {canPublish ? (
-                            <select
-                              aria-label={`period row ${index + 1}`}
-                              value={Number.isNaN(periodNum) ? '' : periodNum}
-                              onChange={(e) => editEntry(index, 'period_number', e.target.value)}
-                            >
-                              {PERIOD_SLOTS.map((slot) => (
-                                <option key={slot.period} value={slot.period}>Period {slot.period}</option>
-                              ))}
-                            </select>
-                          ) : (
-                            periodNum ? `Period ${periodNum}` : '—'
-                          )}
-                        </td>
-                        <td>{timeText}</td>
-                        <td>
-                          {canPublish ? (
-                            <input
-                              aria-label={`course_label row ${index + 1}`}
-                              value={String(entry.course_label ?? '')}
-                              onChange={(e) => editEntry(index, 'course_label', e.target.value)}
-                            />
-                          ) : (
-                            displayValue(entry.course_label)
-                          )}
-                        </td>
-                        <td>
-                          {canPublish ? (
-                            <input
-                              aria-label={`class_name row ${index + 1}`}
-                              value={String(entry.class_name ?? '')}
-                              onChange={(e) => editEntry(index, 'class_name', e.target.value)}
-                            />
-                          ) : (
-                            displayValue(entry.class_name)
-                          )}
-                        </td>
-                        <td>
-                          {canPublish ? (
-                            <input
-                              aria-label={`room_number row ${index + 1}`}
-                              value={String(entry.room_number ?? '')}
-                              onChange={(e) => editEntry(index, 'room_number', e.target.value)}
-                            />
-                          ) : (
-                            displayValue(entry.room_number)
-                          )}
-                        </td>
+            <>
+              <div className="upload-panel" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 16 }}>
+                <div style={{ flex: '1 1 260px' }}>
+                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600 }}>
+                    Faculty Timetable ({facultyGroups.length} faculty · {entries.length} total periods)
+                    <select
+                      aria-label="Select faculty timetable"
+                      value={activeFacultyKey}
+                      onChange={(e) => setSelectedFacultyKey(e.target.value)}
+                      style={{ width: '100%', marginTop: 6 }}
+                    >
+                      {facultyGroups.map((g) => (
+                        <option key={g.key} value={g.key}>
+                          {g.label} — {g.count} periods
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="button button-outline"
+                    disabled={activeGroupIdx <= 0}
+                    onClick={() => facultyGroups[activeGroupIdx - 1] && setSelectedFacultyKey(facultyGroups[activeGroupIdx - 1].key)}
+                  >
+                    ← Prev Faculty
+                  </button>
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    {activeGroupIdx + 1} / {facultyGroups.length}
+                  </span>
+                  <button
+                    type="button"
+                    className="button button-outline"
+                    disabled={activeGroupIdx >= facultyGroups.length - 1}
+                    onClick={() => facultyGroups[activeGroupIdx + 1] && setSelectedFacultyKey(facultyGroups[activeGroupIdx + 1].key)}
+                  >
+                    Next Faculty →
+                  </button>
+                </div>
+              </div>
+
+              <div className="timetable-grid-wrap">
+                <table className="timetable-grid-table">
+                  <thead>
+                    <tr>
+                      <th>Day</th>
+                      {PERIOD_SLOTS.map((slot) => (
+                        <th key={slot.period}>
+                          Period {slot.period}
+                          <small style={{ display: 'block', fontWeight: 400, color: 'var(--muted)' }}>
+                            {slot.start}-{slot.end}
+                          </small>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {SCHEDULE_DAYS.map((dayCfg) => (
+                      <tr key={dayCfg.day_of_week}>
+                        <td>{dayCfg.name}</td>
+                        {PERIOD_SLOTS.map((slot) => {
+                          const cellItems = entries
+                            .map((entry, entryIndex) => ({ entry, entryIndex }))
+                            .filter(({ entry }) => {
+                              const eKey = String(entry.faculty_id || entry.faculty_alias || entry.faculty_name || 'unknown');
+                              return (
+                                eKey === activeFacultyKey &&
+                                Number(entry.day_of_week) === dayCfg.day_of_week &&
+                                Number(entry.period_number) === slot.period
+                              );
+                            });
+
+                          if (cellItems.length === 0) {
+                            return (
+                              <td key={slot.period}>
+                                <div className="slot-card slot-free">
+                                  <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>FREE</span>
+                                </div>
+                              </td>
+                            );
+                          }
+
+                          return (
+                            <td key={slot.period}>
+                              <div style={{ display: 'grid', gap: 6 }}>
+                                {cellItems.map(({ entry, entryIndex }) => (
+                                  <div className="slot-card slot-taught" key={String(entry.id ?? entryIndex)} style={{ display: 'grid', gap: 4 }}>
+                                    {canPublish && item.data?.status === 'review' ? (
+                                      <>
+                                        <input
+                                          aria-label={`course_label ${dayCfg.name} period ${slot.period}`}
+                                          value={String(entry.course_label ?? '')}
+                                          placeholder="Course"
+                                          style={{ fontSize: 11, padding: '3px 6px' }}
+                                          onChange={(e) => editEntry(entryIndex, 'course_label', e.target.value)}
+                                        />
+                                        <input
+                                          aria-label={`class_name ${dayCfg.name} period ${slot.period}`}
+                                          value={String(entry.class_name ?? '')}
+                                          placeholder="Class"
+                                          style={{ fontSize: 11, padding: '3px 6px' }}
+                                          onChange={(e) => editEntry(entryIndex, 'class_name', e.target.value)}
+                                        />
+                                        <input
+                                          aria-label={`room_number ${dayCfg.name} period ${slot.period}`}
+                                          value={String(entry.room_number ?? '')}
+                                          placeholder="Room"
+                                          style={{ fontSize: 11, padding: '3px 6px' }}
+                                          onChange={(e) => editEntry(entryIndex, 'room_number', e.target.value)}
+                                        />
+                                      </>
+                                    ) : (
+                                      <>
+                                        <b>{displayValue(entry.course_label)}</b>
+                                        <span>{displayValue(entry.class_name)}</span>
+                                        <small style={{ display: 'block' }}>Room {displayValue(entry.room_number)}</small>
+                                      </>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </td>
+                          );
+                        })}
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
 
           {canPublish && item.data.status === 'review' && (
@@ -4526,7 +5066,16 @@ function SearchPage({ user }: { user: User }) {
                     </button>
                   )}
                   {r.storage_path ? (
-                    <button className="text-button" onClick={() => void api.downloadDocument(String(r.storage_path), String(r.title || 'document.pdf'))}>
+                    <button
+                      className="text-button"
+                      onClick={() =>
+                        void api.downloadDocument(
+                          String(r.storage_path),
+                          String(r.original_filename || r.title || 'document.pdf'),
+                          typeof r.mime_type === 'string' ? r.mime_type : undefined,
+                        )
+                      }
+                    >
                       Download document ↓
                     </button>
                   ) : null}

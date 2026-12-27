@@ -524,3 +524,7 @@
 .modal-dialog-sm {
   max-width: 460px;
 }
+
+.modal-dialog-wide {
+  max-width: 920px;
+}

@@ -393,25 +393,137 @@ async function getCurrentUserProfile(): Promise<User | null> {
   };
 }
 
-// Download helper using Supabase storage directly
-export async function downloadStorageDocument(storagePath: string, filename: string): Promise<void> {
-  const { data, error } = await supabase.storage.from('documents').download(storagePath);
-  if (error || !data) {
-    throw new Error(error?.message || 'Could not download document from storage.');
+function normalizeDocumentPath(storagePath: string): string {
+  return String(storagePath || '')
+    .trim()
+    .replace(/^\/+/, '')
+    .replace(/^documents\//i, '');
+}
+
+function resolveDocumentFilename(storagePath: string, filename: string): string {
+  let cleanName = String(filename || 'document.pdf')
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')
+    .trim();
+  if (!cleanName) cleanName = 'document.pdf';
+
+  if (!/\.[a-z0-9]{2,5}$/i.test(cleanName)) {
+    const extMatch = storagePath.match(/(\.[a-z0-9]{2,5})(?:\?.*)?$/i);
+    cleanName += extMatch ? extMatch[1] : '.pdf';
   }
-  const url = URL.createObjectURL(data);
+  return cleanName;
+}
+
+function formatStorageError(err: unknown, fallback: string): string {
+  if (!err) return fallback;
+  if (typeof err === 'string' && err.trim() && err.trim() !== '{}') return err;
+  if (typeof err === 'object') {
+    const rec = err as { message?: string; error?: string; statusCode?: string | number };
+    const msg = rec.message || rec.error;
+    if (msg && msg.trim() && msg.trim() !== '{}') return msg;
+    if (rec.statusCode) return `${fallback} (HTTP ${rec.statusCode})`;
+  }
+  return fallback;
+}
+
+async function fetchValidatedDocumentBlob(
+  storagePath: string,
+  filename: string,
+  mimeType?: string,
+): Promise<{ blob: Blob; cleanName: string; cleanPath: string }> {
+  const cleanPath = normalizeDocumentPath(storagePath);
+  if (!cleanPath) {
+    throw new Error('Document storage path is missing.');
+  }
+  const cleanName = resolveDocumentFilename(cleanPath, filename);
+
+  const { data, error } = await supabase.storage.from('documents').download(cleanPath);
+  if (error || !data) {
+    throw new Error(formatStorageError(error, 'Could not download document from storage.'));
+  }
+  if (data.size === 0) {
+    throw new Error('Downloaded document is empty.');
+  }
+  if (data.type && (data.type.includes('application/json') || data.type.startsWith('text/html'))) {
+    let msg = 'Document could not be downloaded cleanly from storage.';
+    try {
+      const txt = await data.text();
+      if (txt.trim().startsWith('{')) {
+        const parsed = JSON.parse(txt) as { message?: string; error?: string };
+        msg = parsed.message || parsed.error || msg;
+      }
+    } catch {
+      // ignore parse failure
+    }
+    throw new Error(msg);
+  }
+
+  // Verify PDF magic header when saving/opening a .pdf so corrupt uploads fail loudly instead of saving an unopenable file
+  if (cleanName.toLowerCase().endsWith('.pdf')) {
+    try {
+      const header = await data.slice(0, 8).text();
+      if (!header.startsWith('%PDF-')) {
+        throw new Error('The stored file is not a valid PDF document. Ask Admin/HOD to re-upload it.');
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('not a valid PDF')) throw err;
+    }
+  }
+
+  const resolvedMime =
+    mimeType ||
+    (data.type && data.type !== 'application/octet-stream'
+      ? data.type
+      : cleanName.toLowerCase().endsWith('.pdf')
+        ? 'application/pdf'
+        : 'application/octet-stream');
+
+  const blob = data.type === resolvedMime ? data : new Blob([data], { type: resolvedMime });
+  return { blob, cleanName, cleanPath };
+}
+
+// Download helper using Supabase storage directly
+export async function downloadStorageDocument(storagePath: string, filename: string, mimeType?: string): Promise<void> {
+  const { blob, cleanName } = await fetchValidatedDocumentBlob(storagePath, filename, mimeType);
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = filename || 'document.pdf';
+  a.download = cleanName;
+  a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+// Open/preview helper using Supabase signed URL (with validated Blob fallback)
+export async function openStorageDocument(storagePath: string, filename: string, mimeType?: string): Promise<void> {
+  const cleanPath = normalizeDocumentPath(storagePath);
+  if (!cleanPath) {
+    throw new Error('Document storage path is missing.');
+  }
+
+  const bucket = supabase.storage.from('documents') as {
+    createSignedUrl?: (path: string, expiresIn: number) => Promise<{ data: { signedUrl?: string } | null; error: unknown }>;
+  };
+
+  if (typeof bucket.createSignedUrl === 'function') {
+    const { data, error } = await bucket.createSignedUrl(cleanPath, 300);
+    if (!error && data?.signedUrl) {
+      window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+  }
+
+  const { blob } = await fetchValidatedDocumentBlob(cleanPath, filename, mimeType);
+  const url = URL.createObjectURL(blob);
+  window.open(url, '_blank', 'noopener,noreferrer');
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 // Core API Router communicating directly with Supabase
 export const api = {
   downloadDocument: downloadStorageDocument,
+  openDocument: openStorageDocument,
 
   async get<T>(path: string): Promise<T> {
     const [route, queryStr] = path.split('?');
@@ -904,29 +1016,33 @@ export const api = {
       }
 
       // Fetch published timetable entries for this faculty
-      const { data: publishedUploads } = await supabase
+      const { data: publishedUploads, error: pubErr } = await supabase
         .from('timetable_uploads')
         .select('id')
         .eq('status', 'published');
+
+      if (pubErr) throw new ApiError(`Unable to load published timetable: ${pubErr.message}`, 500);
 
       const uploadIds = (publishedUploads || []).map((u) => u.id);
       let entries: RecordItem[] = [];
 
       if (uploadIds.length > 0) {
-        const { data: eList } = await supabase
+        const { data: eList, error: entryErr } = await supabase
           .from('timetable_entries')
           .select('*')
           .eq('faculty_id', fac.id)
           .in('upload_id', uploadIds);
+        if (entryErr) throw new ApiError(`Unable to load timetable entries: ${entryErr.message}`, 500);
         entries = eList || [];
       }
 
       // Fetch faculty's recent availability updates
-      const { data: availList } = await supabase
+      const { data: availList, error: availErr } = await supabase
         .from('availability_updates')
         .select('*')
         .eq('faculty_id', fac.id)
         .order('created_at', { ascending: false });
+      if (availErr) throw new ApiError(`Unable to load availability updates: ${availErr.message}`, 500);
 
       // Build 5 days (Mon-Fri) x 8 periods grid from single source of truth
       const grid = [];
@@ -935,7 +1051,13 @@ export const api = {
       for (const dayCfg of SCHEDULE_DAYS) {
         const dayRow = [];
         for (const slotInfo of PERIOD_SLOTS) {
-          const taught = entries.find((e) => e.day_of_week === dayCfg.day_of_week && e.period_number === slotInfo.period);
+          const taught = entries.find((e) => {
+            if (Number(e.day_of_week) !== dayCfg.day_of_week) return false;
+            if (e.period_number !== null && e.period_number !== undefined) {
+              return Number(e.period_number) === slotInfo.period;
+            }
+            return String(e.start_time || '').slice(0, 5) === slotInfo.start;
+          });
 
           if (taught) {
             const classCode = String(taught.class_code || taught.class_name || 'Class');
@@ -1456,7 +1578,7 @@ export const api = {
           .or(`title.ilike.${term},category.ilike.${term},description.ilike.${term}`)
           .limit(10),
         supabase.from('documents')
-          .select('id, title, category, storage_path')
+          .select('id, title, category, storage_path, original_filename, mime_type')
           .eq('is_active', true)
           .or(`title.ilike.${term},category.ilike.${term}`)
           .limit(10),
@@ -1509,7 +1631,15 @@ export const api = {
       const results: RecordItem[] = [
         ...Array.from(facultyMap.values()),
         ...(proc.data || []).map((i) => ({ type: 'procedure', id: i.id, title: i.title, detail: `${i.category} · ${i.description || 'Verified Procedure'}` })),
-        ...(doc.data || []).map((i) => ({ type: 'document', id: i.id, title: i.title, detail: `${i.category} · Official Document`, storage_path: i.storage_path })),
+        ...(doc.data || []).map((i) => ({
+          type: 'document',
+          id: i.id,
+          title: i.title,
+          detail: `${i.category} · Official Document`,
+          storage_path: i.storage_path,
+          original_filename: i.original_filename,
+          mime_type: i.mime_type,
+        })),
       ];
 
       // Faculty can also search students
@@ -1774,11 +1904,13 @@ export const api = {
       const category = String(formData.get('category') || '').trim();
       const description = String(formData.get('description') || '').trim() || null;
 
-      if (!file) throw new ApiError('No file provided', 400);
+      if (!file || file.size === 0) throw new ApiError('Please select a non-empty PDF file.', 400);
 
       const storagePath = `${Date.now()}_${file.name.replace(/[^A-Za-z0-9._-]/g, '_')}`;
-      const { error: uploadErr } = await supabase.storage.from('documents').upload(storagePath, file);
-      if (uploadErr) throw new ApiError(`Storage upload failed: ${uploadErr.message}`, 400);
+      const { error: uploadErr } = await supabase.storage
+        .from('documents')
+        .upload(storagePath, file, { contentType: file.type || 'application/pdf', upsert: false });
+      if (uploadErr) throw new ApiError(`Storage upload failed: ${formatStorageError(uploadErr, 'Upload rejected')}`, 400);
 
       const { data: doc, error: docErr } = await supabase
         .from('documents')
@@ -1796,7 +1928,10 @@ export const api = {
         .select()
         .single();
 
-      if (docErr) throw new ApiError(docErr.message, 400);
+      if (docErr) {
+        await supabase.storage.from('documents').remove([storagePath]);
+        throw new ApiError(docErr.message, 400);
+      }
       return doc as unknown as T;
     }
 
@@ -3122,9 +3257,34 @@ export const api = {
 
     // 2. Archive or Update Procedure (HOD & Admin)
     if (route.startsWith('/procedures/')) {
+      const user = await getCurrentUserProfile();
+      if (!user || (user.role !== 'hod' && user.role !== 'admin')) {
+        throw new ApiError('Access restricted to department leadership', 403);
+      }
+
       const id = route.replace('/procedures/', '').replace('/archive', '');
       const isArchive = route.endsWith('/archive');
-      const payload = isArchive ? { is_active: false } : (body as Record<string, unknown>);
+      let payload: Record<string, unknown>;
+
+      if (isArchive) {
+        payload = { is_active: false };
+      } else {
+        const raw = body as Record<string, unknown>;
+        const title = String(raw.title || '').trim();
+        const category = String(raw.category || '').trim();
+        if (!title || !category) {
+          throw new ApiError('Procedure title and category are required', 400);
+        }
+        payload = {
+          title,
+          category,
+          description: raw.description ? String(raw.description).trim() : null,
+          steps: Array.isArray(raw.steps) ? raw.steps : [],
+          required_documents: Array.isArray(raw.required_documents) ? raw.required_documents : [],
+          responsible_faculty_id: raw.responsible_faculty_id || null,
+          updated_at: new Date().toISOString(),
+        };
+      }
 
       const { data, error } = await supabase
         .from('procedures')
@@ -3137,12 +3297,100 @@ export const api = {
       return data as unknown as T;
     }
 
-    // 3. Archive Document
-    if (route.startsWith('/documents/') && route.endsWith('/archive')) {
-      const id = route.split('/')[2];
-      const { error } = await supabase.from('documents').update({ is_active: false }).eq('id', id);
-      if (error) throw new ApiError(error.message, 400);
-      return { id, is_active: false } as unknown as T;
+    // 3. Archive or Update Document (HOD & Admin)
+    if (route.startsWith('/documents/')) {
+      const user = await getCurrentUserProfile();
+      if (!user || (user.role !== 'hod' && user.role !== 'admin')) {
+        throw new ApiError('Access restricted to department leadership', 403);
+      }
+
+      if (route.endsWith('/archive')) {
+        const id = route.split('/')[2];
+        const { error } = await supabase.from('documents').update({ is_active: false }).eq('id', id);
+        if (error) throw new ApiError(error.message, 400);
+        return { id, is_active: false } as unknown as T;
+      }
+
+      const id = route.replace('/documents/', '');
+      const { data: existingDoc, error: existingErr } = await supabase
+        .from('documents')
+        .select('id, storage_path')
+        .eq('id', id)
+        .maybeSingle();
+      if (existingErr || !existingDoc) {
+        throw new ApiError(existingErr?.message || 'Document not found', 404);
+      }
+
+      let title = '';
+      let category = '';
+      let description: string | null = null;
+      let replacementFile: File | null = null;
+
+      if (typeof FormData !== 'undefined' && body instanceof FormData) {
+        title = String(body.get('title') || '').trim();
+        category = String(body.get('category') || '').trim();
+        description = String(body.get('description') || '').trim() || null;
+        const maybeFile = body.get('file');
+        if (maybeFile instanceof File && maybeFile.size > 0) {
+          replacementFile = maybeFile;
+        }
+      } else {
+        const raw = (body || {}) as Record<string, unknown>;
+        title = String(raw.title || '').trim();
+        category = String(raw.category || '').trim();
+        description = raw.description ? String(raw.description).trim() : null;
+      }
+
+      if (!title || !category) {
+        throw new ApiError('Document title and category are required', 400);
+      }
+
+      const updateFields: Record<string, unknown> = {
+        title,
+        category,
+        description,
+      };
+
+      let newStoragePath: string | null = null;
+      if (replacementFile) {
+        newStoragePath = `${Date.now()}_${replacementFile.name.replace(/[^A-Za-z0-9._-]/g, '_')}`;
+        const { error: uploadErr } = await supabase.storage
+          .from('documents')
+          .upload(newStoragePath, replacementFile, {
+            contentType: replacementFile.type || 'application/pdf',
+            upsert: false,
+          });
+        if (uploadErr) {
+          throw new ApiError(`Storage upload failed: ${formatStorageError(uploadErr, 'Upload rejected')}`, 400);
+        }
+        updateFields.storage_path = newStoragePath;
+        updateFields.original_filename = replacementFile.name;
+        updateFields.mime_type = replacementFile.type || 'application/pdf';
+        updateFields.file_size_bytes = replacementFile.size;
+      }
+
+      const { data: updatedDoc, error: upErr } = await supabase
+        .from('documents')
+        .update(updateFields)
+        .eq('id', id)
+        .select()
+        .single();
+
+      if (upErr) {
+        if (newStoragePath) {
+          await supabase.storage.from('documents').remove([newStoragePath]);
+        }
+        throw new ApiError(upErr.message, 400);
+      }
+
+      if (newStoragePath && existingDoc.storage_path) {
+        const oldPath = normalizeDocumentPath(String(existingDoc.storage_path));
+        if (oldPath && oldPath !== newStoragePath) {
+          await supabase.storage.from('documents').remove([oldPath]);
+        }
+      }
+
+      return updatedDoc as unknown as T;
     }
 
     // 4. Toggle User Active
@@ -3157,5 +3405,49 @@ export const api = {
     }
 
     throw new ApiError(`Endpoint PATCH ${path} not implemented`, 404);
+  },
+
+  async delete<T>(path: string): Promise<T> {
+    const route = path.split('?')[0];
+    const user = await getCurrentUserProfile();
+    if (!user || (user.role !== 'hod' && user.role !== 'admin')) {
+      throw new ApiError('Access restricted to department leadership', 403);
+    }
+
+    // 1. Delete Procedure (HOD & Admin)
+    if (route.startsWith('/procedures/')) {
+      const id = route.replace('/procedures/', '');
+      if (!id) throw new ApiError('Procedure ID is required', 400);
+
+      const { error } = await supabase.from('procedures').delete().eq('id', id);
+      if (error) throw new ApiError(error.message, 400);
+      return { id, deleted: true } as unknown as T;
+    }
+
+    // 2. Delete Document + Storage file (HOD & Admin)
+    if (route.startsWith('/documents/')) {
+      const id = route.replace('/documents/', '');
+      if (!id) throw new ApiError('Document ID is required', 400);
+
+      const { data: existingDoc } = await supabase
+        .from('documents')
+        .select('id, storage_path')
+        .eq('id', id)
+        .maybeSingle();
+
+      const { error } = await supabase.from('documents').delete().eq('id', id);
+      if (error) throw new ApiError(error.message, 400);
+
+      if (existingDoc?.storage_path) {
+        const cleanPath = normalizeDocumentPath(String(existingDoc.storage_path));
+        if (cleanPath) {
+          await supabase.storage.from('documents').remove([cleanPath]);
+        }
+      }
+
+      return { id, deleted: true } as unknown as T;
+    }
+
+    throw new ApiError(`Endpoint DELETE ${path} not implemented`, 404);
   },
 };

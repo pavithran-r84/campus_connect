@@ -199,6 +199,7 @@ function getNavItems(role: User['role']) {
       { label: 'Overview', to: '/app', icon: '⌂', end: true },
       { label: 'My timetable', to: '/app/timetable', icon: '▦' },
       { label: 'Profile and responsibilities', to: '/app/profile', icon: '◉' },
+      { label: 'Class coordinator', to: '/app/my-class', icon: '▤' },
       { label: 'Availability', to: '/app/availability', icon: '⏱' },
       { label: 'Procedures', to: '/app/procedures', icon: '✳' },
       { label: 'Documents', to: '/app/documents', icon: '▧' },
@@ -211,6 +212,7 @@ function getNavItems(role: User['role']) {
       { label: 'Profile and own timetable', to: '/app/profile', icon: '◉' },
       { label: 'Overall view', to: '/app/staff-students', icon: '▦' },
       { label: 'Faculty in-charges', to: '/app/year-in-charges', icon: '▤' },
+      { label: 'Class coordinator details', to: '/app/class-coordinators', icon: '▤' },
       { label: 'Availability', to: '/app/availability', icon: '⏱' },
       { label: 'Procedures and documents management', to: '/app/manage-resources', icon: '✳' },
     ];
@@ -220,6 +222,7 @@ function getNavItems(role: User['role']) {
     { label: 'Overview', to: '/app', icon: '⌂', end: true },
     { label: 'Faculty and student data', to: '/app/admin-directory', icon: '◉' },
     { label: 'Faculty in-charges', to: '/app/year-in-charges', icon: '▤' },
+    { label: 'Class coordinator details', to: '/app/class-coordinators', icon: '▤' },
     { label: 'Procedures and documents management', to: '/app/manage-resources', icon: '✳' },
     { label: 'Timetable management', to: '/app/timetable', icon: '▦' },
     { label: 'Management', to: '/app/admin', icon: '⚙' },
@@ -251,10 +254,16 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
 
     void fetchNotifications();
 
-    // Listen to availability changes in realtime
+    // Listen to availability, documents, and procedures changes in realtime
     const channel = supabase
-      .channel('public:availability_updates')
+      .channel('public:student_notifications')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'availability_updates' }, () => {
+        void fetchNotifications();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'documents' }, () => {
+        void fetchNotifications();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'procedures' }, () => {
         void fetchNotifications();
       })
       .subscribe();
@@ -279,6 +288,27 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
       } catch {
         // silent
       }
+    }
+  };
+
+  const dismissNotification = async (id: string) => {
+    setNotifications((prev) => prev.filter((item) => String(item.id) !== id));
+    try {
+      await api.post('/student/notifications/dismiss', { id });
+    } catch {
+      // keep dismissed in UI even if network call fails temporarily
+    }
+  };
+
+  const clearNotifications = async () => {
+    const ids = notifications.map((item) => String(item.id)).filter(Boolean);
+    setNotifications([]);
+    setUnreadCount(0);
+    if (ids.length === 0) return;
+    try {
+      await api.post('/student/notifications/dismiss', { ids });
+    } catch {
+      // silent
     }
   };
 
@@ -331,7 +361,7 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
                 <button
                   className="notification-bell-btn"
                   onClick={() => void toggleNotifications()}
-                  aria-label="Availability notifications"
+                  aria-label="Notifications"
                 >
                   <span>🔔</span>
                   {unreadCount > 0 && <span className="notification-badge">{unreadCount}</span>}
@@ -339,19 +369,87 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
                 {showNotifications && (
                   <div className="notification-popover" role="region" aria-label="Notifications list">
                     <div className="section-title-row" style={{ marginBottom: 8 }}>
-                      <p className="eyebrow" style={{ margin: 0 }}>FACULTY AVAILABILITY UPDATES</p>
-                      <button className="text-button" onClick={() => setShowNotifications(false)}>✕</button>
+                      <p className="eyebrow" style={{ margin: 0 }}>NOTIFICATIONS &amp; UPDATES</p>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        {notifications.length > 0 && (
+                          <button
+                            type="button"
+                            className="text-button"
+                            style={{ fontSize: 11 }}
+                            onClick={() => void clearNotifications()}
+                          >
+                            Clear all
+                          </button>
+                        )}
+                        <button type="button" className="text-button" aria-label="Close notifications" onClick={() => setShowNotifications(false)}>✕</button>
+                      </div>
                     </div>
                     {notifications.length === 0 ? (
-                      <p className="muted" style={{ fontSize: 12, margin: '8px 0' }}>No recent faculty availability updates.</p>
+                      <p className="muted" style={{ fontSize: 12, margin: '8px 0' }}>No recent updates.</p>
                     ) : (
-                      notifications.map((n) => (
-                        <div key={String(n.id)} className={`notification-item ${n.is_unread ? 'unread' : ''}`}>
-                          <b>{String(n.faculty_name)}</b> marked <em>{String(n.status)}</em> for {String(n.period_text)}.
-                          {n.note ? <p style={{ margin: '2px 0', color: 'var(--text-secondary)' }}>"{String(n.note)}"</p> : null}
-                          <small>{new Date(String(n.created_at)).toLocaleString()}</small>
-                        </div>
-                      ))
+                      notifications.map((n) => {
+                        const nType = String(n.type || 'faculty_availability');
+                        const itemBody = (
+                          <>
+                            {nType === 'hod_availability' ? (
+                              <>
+                                <b>{String(n.faculty_name || 'Head of Department')}</b> <span className="muted">(HOD)</span> marked <em>{String(n.status)}</em>.
+                              </>
+                            ) : nType === 'document' ? (
+                              <>
+                                <b>New form / document:</b> {String(n.title || 'Document')}
+                                {n.category ? <span className="muted"> ({String(n.category)})</span> : null}
+                              </>
+                            ) : nType === 'procedure' ? (
+                              <>
+                                <b>New procedure:</b> {String(n.title || 'Procedure')}
+                                {n.category ? <span className="muted"> ({String(n.category)})</span> : null}
+                              </>
+                            ) : (
+                              <>
+                                <b>{String(n.faculty_name)}</b> marked <em>{String(n.status)}</em> for {String(n.period_text)}.
+                              </>
+                            )}
+                            {n.note ? <p style={{ margin: '2px 0', color: 'var(--text-secondary)' }}>&ldquo;{String(n.note)}&rdquo;</p> : null}
+                            <small style={{ display: 'block', marginTop: 2 }}>{new Date(String(n.created_at)).toLocaleString()}</small>
+                          </>
+                        );
+                        return (
+                          <div
+                            key={String(n.id)}
+                            className={`notification-item ${n.is_unread ? 'unread' : ''}`}
+                            style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}
+                          >
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              {n.link ? (
+                                <Link
+                                  to={String(n.link)}
+                                  onClick={() => setShowNotifications(false)}
+                                  style={{ color: 'inherit', textDecoration: 'none', display: 'block' }}
+                                >
+                                  {itemBody}
+                                </Link>
+                              ) : (
+                                itemBody
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              className="text-button"
+                              aria-label="Remove notification"
+                              title="Remove notification"
+                              style={{ padding: '2px 4px', fontSize: 12, lineHeight: 1 }}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                void dismissNotification(String(n.id));
+                              }}
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        );
+                      })
                     )}
                   </div>
                 )}
@@ -394,10 +492,12 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
               }
             />
             <Route path="availability" element={<AvailabilityPage user={user} />} />
+            <Route path="my-class" element={user.role === 'faculty' ? <FacultyClassCoordinatorPage /> : <Navigate to="/app" replace />} />
 
             {/* HOD & Admin routes */}
             <Route path="staff-students" element={user.role === 'hod' || user.role === 'admin' ? <HodStaffStudentsPage /> : <Navigate to="/app" replace />} />
             <Route path="year-in-charges" element={user.role === 'hod' || user.role === 'admin' ? <HodYearInChargesPage /> : <Navigate to="/app" replace />} />
+            <Route path="class-coordinators" element={user.role === 'hod' || user.role === 'admin' ? <ClassCoordinatorDetailsPage /> : <Navigate to="/app" replace />} />
             <Route path="manage-resources" element={user.role === 'hod' || user.role === 'admin' ? <ManageResourcesPage /> : <Navigate to="/app" replace />} />
             <Route path="admin-directory" element={user.role === 'admin' ? <AdminDirectoryPage /> : <Navigate to="/app" replace />} />
             <Route path="admin" element={user.role === 'admin' ? <AdminPage /> : <Navigate to="/app" replace />} />
@@ -429,12 +529,24 @@ function PageHeading({ eyebrow, title, description, action }: { eyebrow: string;
 function OverviewPage({ user }: { user: User }) {
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState('');
-  const [counts, setCounts] = useState<{ active_faculty: number; active_students: number; active_procedures: number; active_documents: number } | null>(null);
+  const [counts, setCounts] = useState<{
+    active_faculty: number;
+    active_students: number;
+    student_class_code?: string | null;
+    active_procedures: number;
+    active_documents: number;
+  } | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
     let active = true;
-    api.get<{ active_faculty: number; active_students: number; active_procedures: number; active_documents: number }>('/overview/counts')
+    api.get<{
+      active_faculty: number;
+      active_students: number;
+      student_class_code?: string | null;
+      active_procedures: number;
+      active_documents: number;
+    }>('/overview/counts')
       .then((data) => {
         if (active) setCounts(data);
       })
@@ -506,7 +618,11 @@ function OverviewPage({ user }: { user: User }) {
             />
             <MetricCard
               icon="🎓"
-              label="Enrolled students"
+              label={
+                user.role === 'student' && counts.student_class_code
+                  ? `Enrolled students (${counts.student_class_code})`
+                  : 'Enrolled students'
+              }
               count={counts.active_students}
               href={user.role === 'admin' ? '/app/admin-directory?tab=students' : user.role === 'hod' ? '/app/staff-students' : undefined}
             />
@@ -1598,18 +1714,74 @@ function ChangePasswordSection({ user, onChanged }: { user: User; onChanged?: (c
   );
 }
 
-// STUDENT: Own Profile & Password Management
+// STUDENT: Own Profile, Class Coordinator, Class Timetable & Password Management
 function StudentProfilePage({ user }: { user: User }) {
-  const [data, setData] = useState<{ user: User; student: RecordItem | null } | null>(null);
+  const [data, setData] = useState<{
+    user: User;
+    student: RecordItem | null;
+    class_coordinator?: RecordItem | null;
+  } | null>(null);
+  const [timetable, setTimetable] = useState<{
+    class_code: string | null;
+    entry_count: number;
+    grid: Array<{
+      day_of_week: number;
+      day_name: string;
+      periods: Array<{
+        period: number;
+        time_range: string;
+        slots: Array<{
+          id: string;
+          course_label: string;
+          faculty_name: string;
+          room: string | null;
+          is_hod: boolean;
+        }>;
+      }>;
+    }>;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.get<{ user: User; student: RecordItem | null }>('/student/my-profile');
-      setData(res);
-    } catch {
-      setData({ user, student: null });
+      const [profileRes, ttRes] = await Promise.allSettled([
+        api.get<{
+          user: User;
+          student: RecordItem | null;
+          class_coordinator?: RecordItem | null;
+        }>('/student/my-profile'),
+        api.get<{
+          class_code: string | null;
+          entry_count: number;
+          grid: Array<{
+            day_of_week: number;
+            day_name: string;
+            periods: Array<{
+              period: number;
+              time_range: string;
+              slots: Array<{
+                id: string;
+                course_label: string;
+                faculty_name: string;
+                room: string | null;
+                is_hod: boolean;
+              }>;
+            }>;
+          }>;
+        }>('/student/my-timetable'),
+      ]);
+
+      if (profileRes.status === 'fulfilled') {
+        setData(profileRes.value);
+      } else {
+        setData({ user, student: null, class_coordinator: null });
+      }
+      if (ttRes.status === 'fulfilled') {
+        setTimetable(ttRes.value);
+      } else {
+        setTimetable(null);
+      }
     } finally {
       setLoading(false);
     }
@@ -1620,17 +1792,19 @@ function StudentProfilePage({ user }: { user: User }) {
   if (loading) return <LoadingState label="Loading your profile…" />;
 
   const stu = data?.student;
+  const coordinator = data?.class_coordinator;
   const profileUser = data?.user || user;
   const batchText = stu?.batch
     ? `${String(stu.batch)} Batch${stu.year_label && stu.year_label !== '—' ? ` · ${String(stu.year_label)}` : ''}`
     : String(stu?.year_label || '—');
+  const sectionCode = String(timetable?.class_code || stu?.class_code || stu?.section || '—');
 
   return (
     <>
       <PageHeading
         eyebrow="STUDENT ACCOUNT"
         title="My Profile"
-        description="View your registered academic details and update your account password."
+        description="View your registered personal details, class coordinator contact information, class timetable, and update your account password."
       />
 
       <div className="faculty-profile-grid">
@@ -1642,6 +1816,10 @@ function StudentProfilePage({ user }: { user: User }) {
             <div><dt>Register number</dt><dd>{String(stu?.register_number || '—')}</dd></div>
             <div><dt>Class code</dt><dd>{String(stu?.class_code || stu?.section || '—')}</dd></div>
             <div><dt>Batch & year</dt><dd>{batchText}</dd></div>
+            <div><dt>Phone number</dt><dd>{String(stu?.phone || '—')}</dd></div>
+            <div><dt>Parent / Guardian</dt><dd>{String(stu?.parent_name || '—')}</dd></div>
+            <div><dt>Parent phone</dt><dd>{String(stu?.parent_phone || '—')}</dd></div>
+            <div><dt>Address</dt><dd>{String(stu?.address || '—')}</dd></div>
             <div>
               <dt>Password status</dt>
               <dd>
@@ -1653,10 +1831,92 @@ function StudentProfilePage({ user }: { user: User }) {
           </dl>
         </section>
 
-        <div>
+        <div style={{ display: 'grid', gap: 20, alignContent: 'start' }}>
+          <section className="record-card">
+            <h2>Class Coordinator</h2>
+            {coordinator ? (
+              <dl>
+                <div><dt>Name</dt><dd><b>{String(coordinator.full_name || 'Faculty')}</b></dd></div>
+                <div><dt>Designation</dt><dd>{String(coordinator.designation || 'Class Coordinator')}</dd></div>
+                <div><dt>Cabin</dt><dd><b>{String(coordinator.cabin || '—')}</b></dd></div>
+                <div><dt>Email</dt><dd>{String(coordinator.email || '—')}</dd></div>
+                <div><dt>Phone</dt><dd>{String(coordinator.phone || '—')}</dd></div>
+                <div><dt>Office hours</dt><dd>{String(coordinator.office_hours || '—')}</dd></div>
+              </dl>
+            ) : (
+              <p className="muted" style={{ margin: 0 }}>
+                No class coordinator has been assigned for section {String(stu?.class_code || stu?.section || '—')} yet.
+              </p>
+            )}
+          </section>
+
           <ChangePasswordSection user={profileUser} onChanged={() => void load()} />
         </div>
       </div>
+
+      <section className="record-card" style={{ marginTop: 24 }}>
+        <div className="section-title-row" style={{ marginBottom: 12 }}>
+          <div>
+            <h2 style={{ margin: 0 }}>My Class Timetable</h2>
+            <p className="muted" style={{ fontSize: 13, margin: '4px 0 0' }}>
+              Compiled automatically from the published faculty timetable for section <b>{sectionCode}</b>.
+            </p>
+          </div>
+          {sectionCode !== '—' && <span className="badge badge-accent">{sectionCode}</span>}
+        </div>
+
+        {!timetable || timetable.entry_count === 0 ? (
+          <p className="muted" style={{ margin: 0 }}>
+            No published class timetable entries are available for section {sectionCode} yet. Once an administrator publishes the faculty timetable PDF, your class periods will appear here automatically.
+          </p>
+        ) : (
+          <div className="timetable-grid-wrap">
+            <table className="timetable-grid-table">
+              <thead>
+                <tr>
+                  <th>Day</th>
+                  {PERIOD_SLOTS.map((slot) => (
+                    <th key={slot.period}>
+                      Period {slot.period}
+                      <small style={{ display: 'block', fontWeight: 400, color: 'var(--muted)' }}>
+                        {slot.start}-{slot.end}
+                      </small>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {timetable.grid.map((row) => (
+                  <tr key={row.day_of_week}>
+                    <td>{row.day_name}</td>
+                    {row.periods.map((cell) => (
+                      <td key={cell.period}>
+                        {cell.slots.length === 0 ? (
+                          <div className="slot-card slot-free">
+                            <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Free</span>
+                          </div>
+                        ) : (
+                          <div style={{ display: 'grid', gap: 6 }}>
+                            {cell.slots.map((slot) => (
+                              <div className="slot-card slot-taught" key={slot.id}>
+                                <b>{slot.course_label}</b>
+                                <span>{slot.faculty_name}</span>
+                                {!slot.is_hod && slot.room ? (
+                                  <small style={{ display: 'block' }}>Room {slot.room}</small>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </>
   );
 }
@@ -1782,6 +2042,294 @@ function FacultyProfilePage({ user }: { user: User }) {
       {user.role === 'hod' && (
         <div style={{ marginTop: 28 }}>
           <FacultyTimetablePage user={user} isEmbedded={true} />
+        </div>
+      )}
+    </>
+  );
+}
+
+// FACULTY: Class Coordinator — Coordinated Section Students & Personal Details Editor
+function FacultyClassCoordinatorPage() {
+  const [sections, setSections] = useState<RecordItem[]>([]);
+  const [students, setStudents] = useState<RecordItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [sectionFilter, setSectionFilter] = useState('all');
+  const [search, setSearch] = useState('');
+  const [editingStudent, setEditingStudent] = useState<RecordItem | null>(null);
+  const [phone, setPhone] = useState('');
+  const [parentName, setParentName] = useState('');
+  const [parentPhone, setParentPhone] = useState('');
+  const [address, setAddress] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.get<{
+        sections: RecordItem[];
+        students: RecordItem[];
+      }>('/faculty/my-coordinated-students');
+      setSections(res.sections || []);
+      setStudents(res.students || []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load coordinated section students.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!editingStudent) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) setEditingStudent(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingStudent, saving]);
+
+  const openEdit = (stu: RecordItem) => {
+    setEditingStudent(stu);
+    setPhone(String(stu.phone || ''));
+    setParentName(String(stu.parent_name || ''));
+    setParentPhone(String(stu.parent_phone || ''));
+    setAddress(String(stu.address || ''));
+    setNotice('');
+    setError('');
+  };
+
+  const saveEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingStudent?.id) return;
+    setSaving(true);
+    setNotice('');
+    setError('');
+    try {
+      await api.patch(`/students/${editingStudent.id}`, {
+        phone: phone.trim(),
+        parent_name: parentName.trim(),
+        parent_phone: parentPhone.trim(),
+        address: address.trim(),
+      });
+      setNotice(`Updated contact details for ${String(editingStudent.name || editingStudent.register_number)}.`);
+      setEditingStudent(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update student contact details.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const q = search.trim().toLowerCase();
+  const filtered = students.filter((s) => {
+    if (sectionFilter !== 'all' && String(s.class_code || '').toUpperCase() !== sectionFilter) {
+      return false;
+    }
+    if (!q) return true;
+    return [s.register_number, s.name, s.phone, s.parent_name, s.parent_phone, s.address, s.class_code]
+      .some((v) => v !== null && v !== undefined && String(v).toLowerCase().includes(q));
+  });
+
+  return (
+    <>
+      <PageHeading
+        eyebrow="CLASS COORDINATOR"
+        title="Coordinated Class Students"
+        description="View and update personal and family contact details for students in the section(s) assigned to you."
+      />
+
+      {notice && <div className="notice" role="status">{notice}</div>}
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
+
+      {loading ? (
+        <LoadingState label="Loading your coordinated class students…" />
+      ) : sections.length === 0 ? (
+        <EmptyState
+          icon="▤"
+          title="No section assigned yet"
+          message="You are not currently assigned as Class Coordinator for any section. Department leadership (HOD or Admin) can assign up to 2 sections under Class Coordinator Details."
+        />
+      ) : (
+        <>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 16 }}>
+            {sections.map((sec) => (
+              <div
+                key={String(sec.class_code)}
+                style={{
+                  padding: '10px 14px',
+                  borderRadius: 8,
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                <span className="badge badge-accent">{String(sec.class_code)}</span>{' '}
+                <strong style={{ marginLeft: 6 }}>{String(sec.student_count ?? 0)} students</strong>
+                <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                  {sec.batch ? `${String(sec.batch)} Batch · ${String(sec.year_label)}` : String(sec.year_label || 'Active section')}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="search-filter-row" style={{ marginBottom: 16, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <input
+              type="search"
+              placeholder="Search by register number, name, phone, parent, or address…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              style={{ flex: 1, minWidth: 220 }}
+            />
+            {sections.length > 1 && (
+              <select value={sectionFilter} onChange={(e) => setSectionFilter(e.target.value)}>
+                <option value="all">All Coordinated Sections</option>
+                {sections.map((sec) => (
+                  <option key={String(sec.class_code)} value={String(sec.class_code)}>
+                    Section {String(sec.class_code)}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {filtered.length === 0 ? (
+            <EmptyState
+              icon="⌕"
+              title="No matching students"
+              message={q ? `No students matched “${search.trim()}”.` : 'No students are currently enrolled in your assigned section(s).'}
+            />
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Register Number</th>
+                    <th>Student Name</th>
+                    <th>Section</th>
+                    <th>Phone</th>
+                    <th>Parent / Guardian</th>
+                    <th>Parent Phone</th>
+                    <th>Address</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((s) => (
+                    <tr key={String(s.id)}>
+                      <td><b>{String(s.register_number || s.student_id || '—')}</b></td>
+                      <td>{String(s.name || s.display_name || 'Student')}</td>
+                      <td><span className="badge">{String(s.class_code || '—')}</span></td>
+                      <td>{String(s.phone || '—')}</td>
+                      <td>{String(s.parent_name || '—')}</td>
+                      <td>{String(s.parent_phone || '—')}</td>
+                      <td style={{ maxWidth: 220 }}>{String(s.address || '—')}</td>
+                      <td>
+                        <button
+                          className="button button-outline button-small"
+                          onClick={() => openEdit(s)}
+                        >
+                          Edit Details
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+
+      {editingStudent && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!saving) setEditingStudent(null);
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="Edit Student Personal Details"
+            className="modal-dialog"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={saveEdit}
+          >
+            <div className="section-title-row" style={{ marginBottom: 14 }}>
+              <div>
+                <p className="eyebrow" style={{ margin: 0 }}>CLASS COORDINATOR · STUDENT CONTACT DETAILS</p>
+                <h2 style={{ margin: '4px 0 0' }}>{String(editingStudent.name || editingStudent.register_number)}</h2>
+                <small className="muted">
+                  Reg: {String(editingStudent.register_number)} · Section {String(editingStudent.class_code)}
+                </small>
+              </div>
+              <button
+                type="button"
+                className="text-button"
+                disabled={saving}
+                onClick={() => setEditingStudent(null)}
+              >
+                Cancel ✕
+              </button>
+            </div>
+
+            <p className="muted" style={{ fontSize: 12, marginTop: 0, marginBottom: 14 }}>
+              Register number, student name, and class code can only be edited by an administrator.
+            </p>
+
+            <div className="form-grid">
+              <label>
+                Student Phone
+                <input
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="e.g. +91 9876543210"
+                />
+              </label>
+              <label>
+                Parent / Guardian Name
+                <input
+                  value={parentName}
+                  onChange={(e) => setParentName(e.target.value)}
+                  placeholder="e.g. Mr. R. Kumar"
+                />
+              </label>
+              <label>
+                Parent Phone
+                <input
+                  value={parentPhone}
+                  onChange={(e) => setParentPhone(e.target.value)}
+                  placeholder="e.g. +91 9876501234"
+                />
+              </label>
+              <label className="field-wide">
+                Home Address
+                <textarea
+                  rows={3}
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="Residential address"
+                />
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 18 }}>
+              <button
+                type="button"
+                className="button button-outline"
+                disabled={saving}
+                onClick={() => setEditingStudent(null)}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="button button-primary" disabled={saving}>
+                {saving ? 'Saving…' : 'Save Contact Details'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </>
@@ -2835,6 +3383,379 @@ function HodYearInChargesPage() {
 }
 
 // --------------------------------------------------------------------
+// SECTION D5b: CLASS COORDINATOR DETAILS (HOD & Admin)
+// --------------------------------------------------------------------
+function ClassCoordinatorDetailsPage() {
+  const [sections, setSections] = useState<RecordItem[]>([]);
+  const [history, setHistory] = useState<RecordItem[]>([]);
+  const [facultySections, setFacultySections] = useState<Record<string, string[]>>({});
+  const [facultyList, setFacultyList] = useState<RecordItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState('');
+
+  // Floating modal for Assign / Reassign (either existing section or new section code)
+  const [modalTarget, setModalTarget] = useState<{
+    class_code: string;
+    isCustomCode: boolean;
+    current_faculty_id?: string | null;
+    current_faculty_name?: string;
+  } | null>(null);
+  const [customClassCode, setCustomClassCode] = useState('');
+  const [selectedFacultyId, setSelectedFacultyId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [coordRes, facRes] = await Promise.all([
+        api.get<{
+          sections: RecordItem[];
+          history: RecordItem[];
+          faculty_sections: Record<string, string[]>;
+        }>('/class-coordinators'),
+        api.get<RecordItem[]>('/faculty'),
+      ]);
+      setSections(coordRes.sections || []);
+      setHistory(coordRes.history || []);
+      setFacultySections(coordRes.faculty_sections || {});
+      setFacultyList(recordsFrom(facRes));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load class coordinator details.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!modalTarget) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) setModalTarget(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modalTarget, busy]);
+
+  const activeSectionCode = modalTarget
+    ? (modalTarget.isCustomCode ? customClassCode.trim().toUpperCase() : modalTarget.class_code)
+    : '';
+
+  const saveAssignment = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeSectionCode || !selectedFacultyId) return;
+    setBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      await api.post('/class-coordinators/assign', {
+        class_code: activeSectionCode,
+        faculty_id: selectedFacultyId,
+      });
+      setNotice(`Assigned class coordinator for section ${activeSectionCode}.`);
+      setModalTarget(null);
+      setCustomClassCode('');
+      setSelectedFacultyId('');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to assign class coordinator.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeAssignment = async (classCode: string) => {
+    if (!window.confirm(`Remove the assigned class coordinator for section ${classCode}?`)) return;
+    setBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      await api.post('/class-coordinators/remove', { class_code: classCode });
+      setNotice(`Removed class coordinator for section ${classCode}.`);
+      setModalTarget(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to remove class coordinator.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const q = search.trim().toLowerCase();
+  const filteredSections = q
+    ? sections.filter((s) =>
+        [s.class_code, s.faculty_name, s.cabin, s.email, s.year_label]
+          .some((v) => v !== null && v !== undefined && String(v).toLowerCase().includes(q)),
+      )
+    : sections;
+
+  return (
+    <>
+      <PageHeading
+        eyebrow="SECTION COORDINATION"
+        title="Class Coordinator Details"
+        description="Assign up to 2 sections per faculty member and track class coordinator changes across sections."
+        action={
+          <button
+            className="button button-primary"
+            onClick={() => {
+              setModalTarget({ class_code: '', isCustomCode: true, current_faculty_id: null, current_faculty_name: 'Unassigned' });
+              setCustomClassCode('');
+              setSelectedFacultyId('');
+            }}
+          >
+            + Assign Section Coordinator
+          </button>
+        }
+      />
+
+      {notice && <div className="notice" role="status">{notice}</div>}
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
+
+      <div style={{ marginBottom: 18, padding: '10px 14px', borderRadius: 8, background: 'var(--bg-secondary)', border: '1px solid var(--border)', fontSize: 13 }}>
+        <b>How student mapping works:</b> Every student belongs to a section via their <code>class_code</code> (e.g. <code>24S01</code>). Assigning a faculty member to a section here automatically links all students in that section to that coordinator and displays the coordinator&apos;s name, cabin, and contact details on each student&apos;s profile. Each faculty member can coordinate up to <b>2 sections</b>.
+      </div>
+
+      {modalTarget && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!busy) setModalTarget(null);
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="Assign Class Coordinator"
+            className="modal-dialog modal-dialog-sm"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={saveAssignment}
+          >
+            <div className="section-title-row" style={{ marginBottom: 12 }}>
+              <div>
+                <p className="eyebrow" style={{ margin: 0 }}>SECTION CLASS COORDINATOR</p>
+                <h3 style={{ margin: '4px 0 0' }}>
+                  {modalTarget.isCustomCode ? 'Assign Section Coordinator' : `Section ${modalTarget.class_code}`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                className="text-button"
+                disabled={busy}
+                onClick={() => setModalTarget(null)}
+              >
+                Cancel ✕
+              </button>
+            </div>
+
+            {modalTarget.current_faculty_name && modalTarget.current_faculty_name !== 'Unassigned' && (
+              <div style={{ margin: '0 0 12px', padding: '8px 12px', background: 'var(--bg-secondary)', borderRadius: 6, fontSize: 12, border: '1px solid var(--border)' }}>
+                Current Coordinator: <b>{modalTarget.current_faculty_name}</b>
+                <span className="muted" style={{ display: 'block', marginTop: 2 }}>
+                  Changing coordinator automatically logs a history entry below.
+                </span>
+              </div>
+            )}
+
+            <div style={{ display: 'grid', gap: 12 }}>
+              {modalTarget.isCustomCode && (
+                <label style={{ display: 'block', fontSize: 12 }}>
+                  Section Class Code *
+                  <input
+                    required
+                    placeholder="e.g. 24S01"
+                    value={customClassCode}
+                    onChange={(e) => setCustomClassCode(e.target.value)}
+                    style={{ width: '100%', marginTop: 6 }}
+                  />
+                </label>
+              )}
+
+              <label style={{ display: 'block', fontSize: 12 }}>
+                Select Faculty Member (max 2 sections) *
+                <select
+                  required
+                  value={selectedFacultyId}
+                  onChange={(e) => setSelectedFacultyId(e.target.value)}
+                  style={{ width: '100%', marginTop: 6 }}
+                >
+                  <option value="">Choose active faculty…</option>
+                  {facultyList.map((f) => {
+                    const fid = String(f.id);
+                    const assignedList = facultySections[fid] || [];
+                    const otherCount = assignedList.filter((code) => code !== activeSectionCode).length;
+                    const atLimit = otherCount >= 2;
+                    return (
+                      <option key={fid} value={fid} disabled={atLimit}>
+                        {String(f.full_name)} · Cabin {String(f.cabin || '—')} ({otherCount}/2 sections{atLimit ? ' — Max reached' : ''})
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 18 }}>
+              <button className="button button-primary" disabled={busy || !activeSectionCode || !selectedFacultyId} style={{ flex: 1 }}>
+                {busy ? 'Saving…' : 'Confirm Assignment'}
+              </button>
+              {!modalTarget.isCustomCode && modalTarget.current_faculty_id && (
+                <button
+                  type="button"
+                  className="button button-outline"
+                  style={{ color: 'var(--error-text)', borderColor: 'var(--error-border)' }}
+                  disabled={busy}
+                  onClick={() => void removeAssignment(modalTarget.class_code)}
+                >
+                  Remove
+                </button>
+              )}
+              <button
+                type="button"
+                className="button button-outline"
+                disabled={busy}
+                onClick={() => setModalTarget(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {loading ? (
+        <LoadingState label="Loading section class coordinators…" />
+      ) : (
+        <>
+          <div className="search-filter-row" style={{ marginBottom: 16 }}>
+            <input
+              type="search"
+              placeholder="Filter sections by class code, faculty name, or cabin…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+
+          {filteredSections.length === 0 ? (
+            <EmptyState
+              icon="▤"
+              title="No active sections found"
+              message="Import student records, upload a timetable, or click + Assign Section Coordinator to map a section."
+            />
+          ) : (
+            <div className="record-grid">
+              {filteredSections.map((sec) => {
+                const code = String(sec.class_code);
+                const isAssigned = Boolean(sec.faculty_id && sec.faculty_name !== 'Unassigned');
+                return (
+                  <article className="record-card" key={code}>
+                    <div className="record-card-top">
+                      <span className="badge badge-accent">
+                        {code}{sec.batch ? ` · ${String(sec.batch)} Batch (${String(sec.year_label)})` : ''}
+                      </span>
+                      <span className="record-avatar">
+                        {isAssigned ? String(sec.faculty_name).slice(0, 1).toUpperCase() : '?'}
+                      </span>
+                    </div>
+                    <h3>{isAssigned ? String(sec.faculty_name) : 'Unassigned'}</h3>
+                    <p className="muted" style={{ fontSize: 12 }}>
+                      {String(sec.student_count ?? 0)} student(s) in section {code}
+                    </p>
+
+                    <dl>
+                      <div><dt>Cabin</dt><dd>{String(sec.cabin || '—')}</dd></div>
+                      <div><dt>Email</dt><dd>{String(sec.email || '—')}</dd></div>
+                      <div><dt>Phone</dt><dd>{String(sec.phone || '—')}</dd></div>
+                      <div><dt>Office hours</dt><dd>{String(sec.office_hours || '—')}</dd></div>
+                    </dl>
+
+                    <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                      <button
+                        className="button button-outline"
+                        style={{ flex: 1 }}
+                        onClick={() => {
+                          setModalTarget({
+                            class_code: code,
+                            isCustomCode: false,
+                            current_faculty_id: sec.faculty_id ? String(sec.faculty_id) : null,
+                            current_faculty_name: String(sec.faculty_name || 'Unassigned'),
+                          });
+                          setSelectedFacultyId(sec.faculty_id ? String(sec.faculty_id) : '');
+                        }}
+                      >
+                        {`${isAssigned ? 'Change' : 'Assign'} ↗`}
+                      </button>
+                      {isAssigned && (
+                        <button
+                          className="button button-outline"
+                          style={{ padding: '6px 10px', color: 'var(--error-text)', borderColor: 'var(--error-border)' }}
+                          title="Remove class coordinator"
+                          onClick={() => void removeAssignment(code)}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {/* CLASS COORDINATOR REASSIGNMENT HISTORY (HOD & ADMIN) */}
+          <div style={{ marginTop: 36 }}>
+            <div style={{ marginBottom: 12 }}>
+              <p className="eyebrow">AUDIT TRAIL (HOD &amp; ADMIN)</p>
+              <h2 style={{ margin: 0 }}>Class Coordinator Change History</h2>
+              <p className="muted" style={{ fontSize: 13, margin: '2px 0 0' }}>
+                Tracks every class coordinator assignment, change, and removal per section.
+              </p>
+            </div>
+
+            {history.length === 0 ? (
+              <div className="upload-panel" style={{ padding: '16px 20px' }}>
+                <p className="muted" style={{ margin: 0 }}>
+                  No class coordinator changes recorded yet. History is automatically logged whenever a section&apos;s coordinator is assigned or changed.
+                </p>
+              </div>
+            ) : (
+              <div className="timetable-grid-wrap">
+                <table className="timetable-grid-table">
+                  <thead>
+                    <tr>
+                      <th>Date &amp; Time</th>
+                      <th>Section</th>
+                      <th>Previous Coordinator</th>
+                      <th>New Coordinator</th>
+                      <th>Changed By</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {history.map((h) => (
+                      <tr key={String(h.id)}>
+                        <td style={{ fontSize: 12 }}>
+                          {new Date(String(h.changed_at)).toLocaleDateString()} {new Date(String(h.changed_at)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </td>
+                        <td><span className="badge">{String(h.class_code)}</span></td>
+                        <td style={{ color: 'var(--text-secondary)' }}>{String(h.old_faculty_name)}</td>
+                        <td style={{ color: 'var(--primary-blue)', fontWeight: 600 }}>{String(h.new_faculty_name)}</td>
+                        <td style={{ fontSize: 12 }}>{String(h.changed_by_name || 'Leadership')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+// --------------------------------------------------------------------
 // SECTION D6: PROCEDURES & DOCUMENTS MANAGEMENT (HOD & Admin)
 // --------------------------------------------------------------------
 function ManageResourcesPage() {
@@ -3474,6 +4395,10 @@ function AdminDirectoryPage() {
   const [stuName, setStuName] = useState('');
   const [stuClassCode, setStuClassCode] = useState('');
   const [stuYear, setStuYear] = useState('3');
+  const [stuPhone, setStuPhone] = useState('');
+  const [stuParentName, setStuParentName] = useState('');
+  const [stuParentPhone, setStuParentPhone] = useState('');
+  const [stuAddress, setStuAddress] = useState('');
 
   // Edit Faculty state
   const [editingFaculty, setEditingFaculty] = useState<RecordItem | null>(null);
@@ -3483,6 +4408,17 @@ function AdminDirectoryPage() {
   const [editPhone, setEditPhone] = useState('');
   const [editOfficeHours, setEditOfficeHours] = useState('');
   const [editBusy, setEditBusy] = useState(false);
+
+  // Edit Student state
+  const [editingStudent, setEditingStudent] = useState<RecordItem | null>(null);
+  const [editStuRegNo, setEditStuRegNo] = useState('');
+  const [editStuName, setEditStuName] = useState('');
+  const [editStuClassCode, setEditStuClassCode] = useState('');
+  const [editStuPhone, setEditStuPhone] = useState('');
+  const [editStuParentName, setEditStuParentName] = useState('');
+  const [editStuParentPhone, setEditStuParentPhone] = useState('');
+  const [editStuAddress, setEditStuAddress] = useState('');
+  const [editStuBusy, setEditStuBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -3643,6 +4579,10 @@ function AdminDirectoryPage() {
           const name = norm['name'] || norm['student_name'] || norm['display_name'] || norm['full_name'] || '';
           const classCode = (norm['class_code'] || norm['class'] || norm['section'] || norm['sec'] || '').toUpperCase();
           const suppliedEmail = (norm['email'] || norm['student_email'] || norm['mail'] || '').trim().toLowerCase();
+          const phone = norm['phone'] || norm['student_phone'] || norm['mobile'] || norm['contact'] || '';
+          const parentName = norm['parent_name'] || norm['guardian_name'] || norm['father_name'] || norm['parent'] || '';
+          const parentPhone = norm['parent_phone'] || norm['parent_mobile'] || norm['parent_contact'] || norm['guardian_phone'] || '';
+          const address = norm['address'] || norm['home_address'] || norm['residential_address'] || '';
           const batch = extractBatchFromClassCode(classCode);
           const graduated = batch ? isBatchGraduated(batch) : false;
           const derivedYear = batch ? calculateYearFromBatch(batch) : null;
@@ -3693,6 +4633,10 @@ function AdminDirectoryPage() {
               year: yearNum,
               year_label: graduated ? 'Graduated' : (yearNum ? formatOrdinalYear(yearNum) : '—'),
               email: expectedEmail,
+              phone,
+              parent_name: parentName,
+              parent_phone: parentPhone,
+              address,
             },
             errors,
             isValid: errors.length === 0,
@@ -3834,6 +4778,10 @@ function AdminDirectoryPage() {
         name: stuName.trim(),
         class_code: normalizedClassCode,
         year: calculatedYear ?? undefined,
+        phone: stuPhone.trim() || undefined,
+        parent_name: stuParentName.trim() || undefined,
+        parent_phone: stuParentPhone.trim() || undefined,
+        address: stuAddress.trim() || undefined,
       });
       if (res.credentials?.length) setCreatedCredentials(res.credentials);
       if (res.auth_warning || !res.credentials?.length) {
@@ -3842,6 +4790,7 @@ function AdminDirectoryPage() {
       }
       setNotice(`Student "${stuName.trim()}" (${normalizedRegNo.toLowerCase()}@kare.ac.in) created with confirmed login.`);
       setStuRegNo(''); setStuName(''); setStuClassCode(''); setStuYear('3');
+      setStuPhone(''); setStuParentName(''); setStuParentPhone(''); setStuAddress('');
       setPanelMode('none');
       await load();
     } catch (err) {
@@ -3884,6 +4833,43 @@ function AdminDirectoryPage() {
     }
   };
 
+  const openStudentEdit = (s: RecordItem) => {
+    setEditingStudent(s);
+    setEditStuRegNo(String(s.register_number || s.student_id || ''));
+    setEditStuName(String(s.name || s.display_name || ''));
+    setEditStuClassCode(String(s.class_code || s.section || ''));
+    setEditStuPhone(String(s.phone || ''));
+    setEditStuParentName(String(s.parent_name || ''));
+    setEditStuParentPhone(String(s.parent_phone || ''));
+    setEditStuAddress(String(s.address || ''));
+  };
+
+  const saveStudentEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingStudent?.id) return;
+    setEditStuBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      await api.patch(`/students/${editingStudent.id}`, {
+        register_number: editStuRegNo.trim(),
+        name: editStuName.trim(),
+        class_code: editStuClassCode.trim().toUpperCase(),
+        phone: editStuPhone.trim(),
+        parent_name: editStuParentName.trim(),
+        parent_phone: editStuParentPhone.trim(),
+        address: editStuAddress.trim(),
+      });
+      setNotice(`Updated details for student "${editStuName.trim()}".`);
+      setEditingStudent(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update student details.');
+    } finally {
+      setEditStuBusy(false);
+    }
+  };
+
   const validCount = previewRows.filter((r) => r.isValid).length;
   const errorRows = previewRows.filter((r) => !r.isValid);
 
@@ -3896,7 +4882,7 @@ function AdminDirectoryPage() {
     : faculty;
   const filteredStudents = dirQuery
     ? students.filter((s) =>
-        [s.name, s.display_name, s.register_number, s.student_id, s.email, s.class_code, s.section]
+        [s.name, s.display_name, s.register_number, s.student_id, s.email, s.class_code, s.section, s.phone, s.parent_name, s.parent_phone, s.address]
           .some((v) => v !== null && v !== undefined && String(v).toLowerCase().includes(dirQuery)),
       )
     : students;
@@ -4102,6 +5088,9 @@ function AdminDirectoryPage() {
                           <th>Auto Email</th>
                           <th>Class Code</th>
                           <th>Batch & Calculated Year</th>
+                          <th>Phone</th>
+                          <th>Parent / Phone</th>
+                          <th>Address</th>
                         </>
                       )}
                     </tr>
@@ -4134,6 +5123,9 @@ function AdminDirectoryPage() {
                             <td><small>{r.data.email || '—'}</small></td>
                             <td><span className="badge">{r.data.class_code || '—'}</span></td>
                             <td>{r.data.batch ? `${r.data.batch} Batch · ${r.data.year_label}` : (r.data.year_label || '—')}</td>
+                            <td>{r.data.phone || '—'}</td>
+                            <td>{r.data.parent_name || r.data.parent_phone ? `${r.data.parent_name || '—'}${r.data.parent_phone ? ` (${r.data.parent_phone})` : ''}` : '—'}</td>
+                            <td>{r.data.address || '—'}</td>
                           </>
                         )}
                       </tr>
@@ -4298,6 +5290,38 @@ function AdminDirectoryPage() {
                     : 'Enter class code (e.g. 24S01)'}
                 </b>
               </div>
+              <label>
+                Student Phone
+                <input
+                  placeholder="e.g. +91 9876543210"
+                  value={stuPhone}
+                  onChange={(e) => setStuPhone(e.target.value)}
+                />
+              </label>
+              <label>
+                Parent / Guardian Name
+                <input
+                  placeholder="e.g. Mr. R. Kumar"
+                  value={stuParentName}
+                  onChange={(e) => setStuParentName(e.target.value)}
+                />
+              </label>
+              <label>
+                Parent Phone
+                <input
+                  placeholder="e.g. +91 9876501234"
+                  value={stuParentPhone}
+                  onChange={(e) => setStuParentPhone(e.target.value)}
+                />
+              </label>
+              <label className="field-wide">
+                Home Address
+                <input
+                  placeholder="Residential address"
+                  value={stuAddress}
+                  onChange={(e) => setStuAddress(e.target.value)}
+                />
+              </label>
               <div style={{ gridColumn: '1 / -1', background: 'var(--bg-secondary)', padding: '10px 14px', borderRadius: 6, fontSize: 13, border: '1px solid var(--border)' }}>
                 <b>Auto-Generated Credentials:</b>
                 <div style={{ marginTop: 4 }}>Email: <code>{stuRegNo.trim() ? `${stuRegNo.trim().toLowerCase()}@kare.ac.in` : '—'}</code></div>
@@ -4367,7 +5391,11 @@ function AdminDirectoryPage() {
                   <th>Login Email</th>
                   <th>Class Code</th>
                   <th>Batch & Current Year ({getAcademicYearLabel()})</th>
+                  <th>Phone</th>
+                  <th>Parent & Contact</th>
+                  <th>Address</th>
                   <th>Status</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -4382,12 +5410,27 @@ function AdminDirectoryPage() {
                         ? `${String(s.batch)} Batch · ${String(s.year_label || formatOrdinalYear(Number(s.year)))}`
                         : (s.year_label ? String(s.year_label) : '—')}
                     </td>
+                    <td>{String(s.phone || '—')}</td>
+                    <td>
+                      {s.parent_name || s.parent_phone
+                        ? `${String(s.parent_name || '—')}${s.parent_phone ? ` (${String(s.parent_phone)})` : ''}`
+                        : '—'}
+                    </td>
+                    <td style={{ maxWidth: 180 }}>{String(s.address || '—')}</td>
                     <td>
                       {s.is_graduated ? (
                         <span className="badge badge-neutral">Graduated</span>
                       ) : (
                         <span className="badge" style={{ background: 'var(--cyan-tint)', color: 'var(--secondary-blue)' }}>Active</span>
                       )}
+                    </td>
+                    <td>
+                      <button
+                        className="button button-outline button-small"
+                        onClick={() => openStudentEdit(s)}
+                      >
+                        Edit Details
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -4443,6 +5486,107 @@ function AdminDirectoryPage() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* STUDENT EDIT MODAL (ADMIN: IDENTITY + PERSONAL DETAILS) */}
+      {editingStudent && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!editStuBusy) setEditingStudent(null);
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="Edit Student Details"
+            className="modal-dialog"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={saveStudentEdit}
+          >
+            <div className="section-title-row" style={{ marginBottom: 16 }}>
+              <div>
+                <p className="eyebrow" style={{ margin: 0 }}>EDIT STUDENT DETAILS</p>
+                <h2 style={{ margin: '4px 0 0 0' }}>{String(editingStudent.name || editingStudent.register_number)}</h2>
+                <small className="muted">{String(editingStudent.email || '')}</small>
+              </div>
+              <button type="button" className="text-button" disabled={editStuBusy} onClick={() => setEditingStudent(null)}>
+                ✕ Close
+              </button>
+            </div>
+
+            <div className="form-grid">
+              <label>
+                Register Number *
+                <input
+                  required
+                  minLength={6}
+                  value={editStuRegNo}
+                  onChange={(e) => setEditStuRegNo(e.target.value)}
+                />
+              </label>
+              <label>
+                Student Name *
+                <input
+                  required
+                  value={editStuName}
+                  onChange={(e) => setEditStuName(e.target.value)}
+                />
+              </label>
+              <label>
+                Class Code *
+                <input
+                  required
+                  value={editStuClassCode}
+                  onChange={(e) => setEditStuClassCode(e.target.value)}
+                  placeholder="e.g. 24S01"
+                />
+              </label>
+              <label>
+                Student Phone
+                <input
+                  value={editStuPhone}
+                  onChange={(e) => setEditStuPhone(e.target.value)}
+                  placeholder="e.g. +91 9876543210"
+                />
+              </label>
+              <label>
+                Parent / Guardian Name
+                <input
+                  value={editStuParentName}
+                  onChange={(e) => setEditStuParentName(e.target.value)}
+                  placeholder="e.g. Mr. R. Kumar"
+                />
+              </label>
+              <label>
+                Parent Phone
+                <input
+                  value={editStuParentPhone}
+                  onChange={(e) => setEditStuParentPhone(e.target.value)}
+                  placeholder="e.g. +91 9876501234"
+                />
+              </label>
+              <label className="field-wide">
+                Home Address
+                <textarea
+                  rows={3}
+                  value={editStuAddress}
+                  onChange={(e) => setEditStuAddress(e.target.value)}
+                  placeholder="Residential address"
+                />
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 18 }}>
+              <button type="button" className="button button-outline" disabled={editStuBusy} onClick={() => setEditingStudent(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="button button-primary" disabled={editStuBusy}>
+                {editStuBusy ? 'Saving…' : 'Save Student Details'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </>

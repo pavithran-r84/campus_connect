@@ -845,4 +845,388 @@ describe('Campus Connect API & Supabase Data Layer', () => {
     expect(deletedTables).toContain('documents');
     expect(removedPaths).toHaveLength(2);
   });
+
+  it('enforces max 2 sections per faculty coordinator and restricts faculty student edits to contact fields', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'hod-1' } } as never },
+      error: null,
+    });
+
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'hod-1', email: 'hod@kare.ac.in', role: 'hod', display_name: 'HOD', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'class_coordinators') {
+        return {
+          select: () => ({
+            eq: async () => ({
+              data: [
+                { id: 'cc-1', class_code: '24S01' },
+                { id: 'cc-2', class_code: '24S02' },
+              ],
+              error: null,
+            }),
+          }),
+        } as never;
+      }
+      return {} as never;
+    });
+
+    await expect(
+      api.post('/class-coordinators/assign', { class_code: '24S03', faculty_id: 'fac-1' }),
+    ).rejects.toThrow(/at most 2 sections/i);
+
+    // Faculty coordinator editing student personal details vs forbidden identity fields
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'fac-user-1' } } as never },
+      error: null,
+    });
+
+    const updatedStudentPayloads: Array<Record<string, unknown>> = [];
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'fac-user-1', email: 'faculty1@kare.ac.in', role: 'faculty', display_name: 'Faculty 1', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'fac-1', user_id: 'fac-user-1', email: 'faculty1@kare.ac.in', full_name: 'Faculty 1', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'class_coordinators') {
+        return {
+          select: () => ({
+            eq: () => ({
+              ilike: () => ({
+                maybeSingle: async () => ({ data: { id: 'cc-1' }, error: null }),
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              single: async () => ({
+                data: {
+                  id: 'stu-1',
+                  user_id: 'stu-user-1',
+                  student_id: '99240040112',
+                  register_number: '99240040112',
+                  class_code: '24S01',
+                  section: '24S01',
+                  year: 3,
+                },
+                error: null,
+              }),
+            }),
+          }),
+          update: (vals: Record<string, unknown>) => {
+            updatedStudentPayloads.push(vals);
+            return {
+              eq: () => ({
+                select: () => ({
+                  single: async () => ({ data: { id: 'stu-1', ...vals }, error: null }),
+                }),
+              }),
+            };
+          },
+        } as never;
+      }
+      return {} as never;
+    });
+
+    await expect(
+      api.patch('/students/stu-1', { register_number: '99240049999', phone: '9876543210' }),
+    ).rejects.toThrow(/Only administrators can modify register number/i);
+
+    const saved = await api.patch<{ phone: string }>('/students/stu-1', {
+      phone: '9876543210',
+      parent_name: 'Mr. Kumar',
+      parent_phone: '9876501234',
+      address: '12 Main St, Madurai',
+    });
+    expect(saved.phone).toBe('9876543210');
+    expect(updatedStudentPayloads[0]).toEqual({
+      phone: '9876543210',
+      parent_name: 'Mr. Kumar',
+      parent_phone: '9876501234',
+      address: '12 Main St, Madurai',
+    });
+  });
+
+  it('includes HOD availability, new documents, and new procedures in /student/notifications and builds /student/my-timetable with HOD privacy', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'stu-user-1' } } as never },
+      error: null,
+    });
+
+    let dismissedNotifications = ['fac-dismissed'];
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'stu-user-1', email: '99240040112@kare.ac.in', role: 'student', display_name: 'Student 1', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: 'sp-1',
+                  class_code: '24S01',
+                  section: '24S01',
+                  year: 3,
+                  last_seen_notifications_at: '2026-12-28T09:00:00Z',
+                  dismissed_notifications: dismissedNotifications,
+                },
+                error: null,
+              }),
+            }),
+          }),
+          update: (vals: { dismissed_notifications?: string[] }) => {
+            if (Array.isArray(vals.dismissed_notifications)) {
+              dismissedNotifications = vals.dismissed_notifications;
+            }
+            return {
+              eq: async () => ({ error: null }),
+            };
+          },
+        } as never;
+      }
+      if (table === 'student_timetable_view') {
+        return {
+          select: () => ({
+            order: () => ({
+              order: async () => ({
+                data: [
+                  {
+                    id: 'tt-1',
+                    faculty_id: 'fac-1',
+                    class_code: '24S01',
+                    course_label: 'CS301 Networks',
+                    room: '8304',
+                    day_of_week: 1,
+                    period_number: 2,
+                    faculty_name: 'Dr. Priya Nair',
+                    is_hod: false,
+                  },
+                  {
+                    id: 'tt-2',
+                    faculty_id: 'hod-fac-1',
+                    class_code: '24S01',
+                    course_label: 'CS399 Seminar',
+                    room: null,
+                    day_of_week: 2,
+                    period_number: 4,
+                    faculty_name: 'HOD',
+                    is_hod: true,
+                  },
+                ],
+                error: null,
+              }),
+            }),
+            then: (fn: (v: unknown) => unknown) =>
+              Promise.resolve(fn({ data: [{ faculty_id: 'fac-1', class_code: '24S01' }], error: null })),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: async () => ({
+              data: [
+                { id: 'fac-1', faculty_alias: 'faculty1', designation: 'Assistant Professor', full_name: 'Dr. Priya Nair' },
+                { id: 'hod-fac-1', faculty_alias: 'faculty2', designation: 'Head of Department', full_name: 'Dr. Suresh Babu' },
+              ],
+              error: null,
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'documents') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: () => ({
+                limit: async () => ({
+                  data: [{ id: 'doc-1', title: 'Bonafide Application Form', category: 'Forms', created_at: '2026-12-28T11:00:00Z' }],
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'procedures') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: () => ({
+                limit: async () => ({
+                  data: [{ id: 'proc-1', title: 'Industrial Visit Approval', category: 'Academic', created_at: '2026-12-28T10:30:00Z' }],
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'availability_updates') {
+        return {
+          select: (cols: string) => {
+            if (cols.includes('faculty:faculty_profiles')) {
+              return {
+                order: () => ({
+                  limit: () => ({
+                    in: async () => ({
+                      data: [
+                        {
+                          id: 'av-fac-1',
+                          faculty_id: 'fac-1',
+                          status: 'Open',
+                          day_of_week: 1,
+                          period_number: 3,
+                          note: 'In cabin',
+                          created_at: '2026-12-28T08:30:00Z',
+                          faculty: { full_name: 'Dr. Priya Nair', faculty_alias: 'faculty1', designation: 'Assistant Professor' },
+                        },
+                      ],
+                      error: null,
+                    }),
+                  }),
+                }),
+              };
+            }
+            return {
+              in: () => ({
+                in: () => ({
+                  order: () => ({
+                    limit: async () => ({
+                      data: [
+                        {
+                          id: 'av-hod-1',
+                          faculty_id: 'hod-fac-1',
+                          status: 'In cabin',
+                          note: 'Available until 4 PM',
+                          created_at: '2026-12-28T12:00:00Z',
+                        },
+                      ],
+                      error: null,
+                    }),
+                  }),
+                }),
+              }),
+            };
+          },
+        } as never;
+      }
+      return {} as never;
+    });
+
+    const notifRes = await api.get<{ notifications: Array<{ id: string; type: string; faculty_name: string; is_unread: boolean }>; unread_count: number }>('/student/notifications');
+    expect(notifRes.unread_count).toBe(3);
+    expect(notifRes.notifications.map((n) => n.type)).toEqual([
+      'hod_availability',
+      'document',
+      'procedure',
+      'faculty_availability',
+    ]);
+    expect(notifRes.notifications[0].faculty_name).toBe('Dr. Suresh Babu');
+
+    await api.post('/student/notifications/dismiss', { id: 'hod-av-hod-1' });
+    const afterDismiss = await api.get<{ notifications: Array<{ id: string }>; unread_count: number }>('/student/notifications');
+    expect(afterDismiss.notifications.some((n) => n.id === 'hod-av-hod-1')).toBe(false);
+    expect(afterDismiss.unread_count).toBe(2);
+
+    const ttRes = await api.get<{
+      class_code: string;
+      entry_count: number;
+      grid: Array<{ day_of_week: number; periods: Array<{ period: number; slots: Array<{ course_label: string; faculty_name: string; room: string | null; is_hod: boolean }> }> }>;
+    }>('/student/my-timetable');
+    expect(ttRes.class_code).toBe('24S01');
+    expect(ttRes.entry_count).toBe(2);
+    expect(ttRes.grid).toHaveLength(5);
+    const monPeriod2 = ttRes.grid[0].periods[1].slots[0];
+    expect(monPeriod2).toMatchObject({ course_label: 'CS301 Networks', faculty_name: 'Dr. Priya Nair', room: '8304', is_hod: false });
+    const tuePeriod4 = ttRes.grid[1].periods[3].slots[0];
+    expect(tuePeriod4).toMatchObject({ course_label: 'CS399 Seminar', faculty_name: 'Dr. Suresh Babu', room: null, is_hod: true });
+  });
+
+  it('returns the logged-in student class count via get_my_class_student_count on /overview/counts', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'stu-user-1' } } as never },
+      error: null,
+    });
+
+    const rpcSpy = vi.spyOn(supabase, 'rpc').mockResolvedValue({ data: 58, error: null } as never);
+
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'stu-user-1', email: '99240040112@kare.ac.in', role: 'student', display_name: 'Student 1', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_profiles') {
+        return {
+          select: () => ({
+            eq: async () => ({
+              data: [{ class_code: '24S01', section: '24S01', year: 3 }],
+              error: null,
+            }),
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({
+          eq: async () => ({ count: 12, error: null }),
+        }),
+      } as never;
+    });
+
+    const overview = await api.get<{ active_students: number; student_class_code: string | null }>('/overview/counts');
+    expect(rpcSpy).toHaveBeenCalledWith('get_my_class_student_count');
+    expect(overview.active_students).toBe(58);
+    expect(overview.student_class_code).toBe('24S01');
+  });
 });

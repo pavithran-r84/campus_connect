@@ -393,6 +393,62 @@ async function getCurrentUserProfile(): Promise<User | null> {
   };
 }
 
+async function resolveFacultyForUser(user: User): Promise<RecordItem | null> {
+  const { data: byUserId } = await supabase
+    .from('faculty_profiles')
+    .select('id, user_id, faculty_id, faculty_alias, full_name, designation, cabin, email, phone, office_hours, is_active')
+    .eq('user_id', user.id)
+    .maybeSingle();
+  if (byUserId) return byUserId as RecordItem;
+
+  if (user.email) {
+    const { data: byEmail } = await supabase
+      .from('faculty_profiles')
+      .select('id, user_id, faculty_id, faculty_alias, full_name, designation, cabin, email, phone, office_hours, is_active')
+      .ilike('email', user.email)
+      .maybeSingle();
+    if (byEmail) return byEmail as RecordItem;
+  }
+
+  if (user.role === 'hod') {
+    const { data: byHod } = await supabase
+      .from('faculty_profiles')
+      .select('id, user_id, faculty_id, faculty_alias, full_name, designation, cabin, email, phone, office_hours, is_active')
+      .or('faculty_alias.eq.faculty2,designation.ilike.%head of department%')
+      .maybeSingle();
+    if (byHod) return byHod as RecordItem;
+  }
+
+  return null;
+}
+
+function mapStudentDirectoryRow(s: any) {
+  const regNo = s.register_number || s.student_id || '—';
+  const profileEmail = s.profile?.email;
+  const autoEmail = regNo !== '—' ? `${regNo}@kare.ac.in` : '—';
+  const batchInfo = resolveStudentBatchInfo(s.class_code || s.section, s.year);
+  return {
+    id: s.id,
+    user_id: s.user_id,
+    register_number: regNo,
+    student_id: s.student_id || regNo,
+    name: s.profile?.display_name || 'Student',
+    display_name: s.profile?.display_name || 'Student',
+    email: profileEmail || autoEmail,
+    class_code: s.class_code || s.section || '—',
+    batch: batchInfo.batch,
+    is_graduated: batchInfo.is_graduated,
+    year: batchInfo.year ?? '—',
+    year_label: batchInfo.year_label,
+    section: s.section || '—',
+    phone: s.phone || '',
+    parent_name: s.parent_name || '',
+    parent_phone: s.parent_phone || '',
+    address: s.address || '',
+    is_active: (s.profile?.is_active ?? true) && !batchInfo.is_graduated,
+  };
+}
+
 function normalizeDocumentPath(storagePath: string): string {
   return String(storagePath || '')
     .trim()
@@ -536,22 +592,53 @@ export const api = {
       return user as unknown as T;
     }
 
-    // 2. Department Overview Counts (Active students, staff, procedures, documents)
+    // 2. Department Overview Counts (Students see their own class count; faculty/HOD/admin see department total)
     if (route === '/overview/counts') {
-      const [facRes, stuRes, procRes, docRes] = await Promise.all([
+      const user = await getCurrentUserProfile().catch(() => null);
+
+      const [facRes, procRes, docRes] = await Promise.all([
         supabase.from('faculty_profiles').select('*', { count: 'exact', head: true }).eq('is_active', true),
-        supabase.from('student_profiles').select('class_code, section, year'),
         supabase.from('procedures').select('*', { count: 'exact', head: true }).eq('is_active', true),
         supabase.from('documents').select('*', { count: 'exact', head: true }).eq('is_active', true),
       ]);
 
-      const activeStudents = (stuRes.data || []).filter(
-        (s) => !resolveStudentBatchInfo(s.class_code || s.section, s.year).is_graduated,
-      ).length;
+      let activeStudents = 0;
+      let studentClassCode: string | null = null;
+
+      if (user?.role === 'student') {
+        const [{ data: myStuRows }, rpcRes] = await Promise.all([
+          supabase
+            .from('student_profiles')
+            .select('class_code, section, year')
+            .eq('user_id', user.id),
+          typeof supabase.rpc === 'function'
+            ? Promise.resolve(supabase.rpc('get_my_class_student_count')).catch(() => ({ data: null, error: { message: 'RPC unavailable' } }))
+            : Promise.resolve({ data: null, error: { message: 'RPC unavailable' } }),
+        ]);
+
+        const myStu = Array.isArray(myStuRows) ? myStuRows[0] : myStuRows;
+        const rawCode = String(myStu?.class_code || myStu?.section || '').trim().toUpperCase();
+        studentClassCode = rawCode || null;
+
+        if (!rpcRes?.error && typeof rpcRes?.data === 'number') {
+          activeStudents = rpcRes.data;
+        } else if (myStu && !resolveStudentBatchInfo(myStu.class_code || myStu.section, myStu.year).is_graduated) {
+          activeStudents = 1;
+        }
+      } else {
+        const { data: stuRows } = await supabase
+          .from('student_profiles')
+          .select('class_code, section, year');
+
+        activeStudents = (stuRows || []).filter(
+          (s) => !resolveStudentBatchInfo(s.class_code || s.section, s.year).is_graduated,
+        ).length;
+      }
 
       return {
         active_faculty: facRes.count || 0,
         active_students: activeStudents,
+        student_class_code: studentClassCode,
         active_procedures: procRes.count || 0,
         active_documents: docRes.count || 0,
       } as unknown as T;
@@ -605,10 +692,14 @@ export const api = {
 
         if (!facultyMap.has(facId)) {
           const isHod = Boolean(entry.is_hod) || isHodFaculty(f);
+          const resolvedName =
+            f?.full_name ||
+            (entry.faculty_name && entry.faculty_name !== 'HOD' ? entry.faculty_name : null) ||
+            (isHod ? 'Head of Department' : 'Faculty');
           facultyMap.set(facId, {
             id: facId,
             faculty_id: f?.faculty_id || entry.faculty_alias || facId,
-            name: isHod ? 'HOD' : (f?.full_name || entry.faculty_name || 'Faculty'),
+            name: resolvedName,
             cabin: isHod ? 'Department Office' : (f?.cabin || 'Not recorded'),
             email: isHod ? 'hod@kare.ac.in' : (f?.email || '—'),
             phone: isHod ? 'Department Office' : (f?.phone || '—'),
@@ -727,97 +818,336 @@ export const api = {
       return { faculty: items } as unknown as T;
     }
 
-    // 3b. Student: Own Profile
+    // 3b. Student: Own Profile (Personal details + Class Coordinator)
     if (route === '/student/my-profile') {
       const user = await getCurrentUserProfile();
       if (!user) throw new ApiError('Authentication required', 401);
 
       const { data: stu } = await supabase
         .from('student_profiles')
-        .select('id, student_id, register_number, class_code, section, year')
+        .select('id, student_id, register_number, class_code, section, year, phone, parent_name, parent_phone, address')
         .eq('user_id', user.id)
         .maybeSingle();
 
       const batchInfo = stu ? resolveStudentBatchInfo(stu.class_code || stu.section, stu.year) : null;
+      const sectionCode = String(stu?.class_code || stu?.section || '').trim().toUpperCase();
+
+      let classCoordinator: RecordItem | null = null;
+      if (sectionCode) {
+        const { data: coordRow } = await supabase
+          .from('class_coordinators')
+          .select(`
+            id, class_code,
+            faculty:faculty_profiles(id, faculty_id, faculty_alias, full_name, designation, cabin, email, phone, office_hours, is_active)
+          `)
+          .ilike('class_code', sectionCode)
+          .maybeSingle();
+
+        const fac = (Array.isArray(coordRow?.faculty) ? coordRow?.faculty[0] : coordRow?.faculty) as unknown as RecordItem | undefined;
+        if (fac && fac.is_active !== false) {
+          const isHod = isHodFaculty(fac);
+          classCoordinator = {
+            id: fac.id,
+            class_code: coordRow?.class_code || sectionCode,
+            full_name: String(fac.full_name || (isHod ? 'Head of Department' : 'Faculty')),
+            designation: isHod ? 'Head of Department' : String(fac.designation || 'Class Coordinator'),
+            cabin: isHod ? 'Department Office' : String(fac.cabin || '—'),
+            email: isHod ? 'hod@kare.ac.in' : String(fac.email || '—'),
+            phone: isHod ? 'Department Office' : String(fac.phone || '—'),
+            office_hours: isHod ? 'By appointment' : String(fac.office_hours || '—'),
+            is_hod: isHod,
+          };
+        }
+      }
+
       return {
         user,
         student: stu
           ? {
               ...stu,
               register_number: stu.register_number || stu.student_id || '—',
+              phone: stu.phone || '',
+              parent_name: stu.parent_name || '',
+              parent_phone: stu.parent_phone || '',
+              address: stu.address || '',
               ...(batchInfo || {}),
             }
           : null,
+        class_coordinator: classCoordinator,
       } as unknown as T;
     }
 
-    // 4. Student Notifications
+    // 3c. Student: Own Class Timetable (derived from published faculty timetable entries)
+    if (route === '/student/my-timetable') {
+      const user = await getCurrentUserProfile();
+      if (!user) throw new ApiError('Authentication required', 401);
+
+      const { data: stu } = await supabase
+        .from('student_profiles')
+        .select('id, class_code, section, year')
+        .eq('user_id', user.id)
+        .maybeSingle();
+
+      const batchInfo = stu ? resolveStudentBatchInfo(stu.class_code || stu.section, stu.year) : null;
+      const classCode = String(stu?.class_code || stu?.section || '').trim().toUpperCase();
+
+      let matchedEntries: RecordItem[] = [];
+      const hodRealNameById = new Map<string, string>();
+      if (stu && (stu.class_code || stu.section || stu.year)) {
+        const [viewRes, facNamesRes] = await Promise.all([
+          supabase
+            .from('student_timetable_view')
+            .select('id, faculty_id, class_code, course_label, room, day_of_week, period_number, start_time, end_time, faculty_name, faculty_alias, is_hod')
+            .order('day_of_week', { ascending: true })
+            .order('period_number', { ascending: true }),
+          supabase
+            .from('faculty_profiles')
+            .select('id, full_name')
+            .eq('is_active', true),
+        ]);
+
+        if (viewRes.error) throw new ApiError(viewRes.error.message, 500);
+        for (const fp of facNamesRes.data || []) {
+          if (fp.id && fp.full_name) hodRealNameById.set(String(fp.id), String(fp.full_name));
+        }
+        matchedEntries = (viewRes.data || []).filter((e) => matchesStudentClass(e as RecordItem, stu as RecordItem)) as RecordItem[];
+      }
+
+      const grid = SCHEDULE_DAYS.map((day) => {
+        const periods = PERIOD_SLOTS.map((slot) => {
+          const slotEntries = matchedEntries.filter(
+            (e) => Number(e.day_of_week) === day.day_of_week && Number(e.period_number) === slot.period,
+          );
+          const uniqueSlots: Array<{
+            id: string;
+            course_label: string;
+            faculty_name: string;
+            room: string | null;
+            is_hod: boolean;
+          }> = [];
+          const seenKeys = new Set<string>();
+          for (const entry of slotEntries) {
+            const isHod = Boolean(entry.is_hod);
+            const courseLabel = String(entry.course_label || 'Scheduled Class').trim();
+            const rawFacName = String(entry.faculty_name || '').trim();
+            const resolvedFromProfile = hodRealNameById.get(String(entry.faculty_id || ''));
+            const facultyName =
+              (rawFacName && rawFacName !== 'HOD' ? rawFacName : resolvedFromProfile) ||
+              (isHod ? 'Head of Department' : 'Faculty');
+            const room = isHod ? null : (entry.room ? String(entry.room) : null);
+            const dedupeKey = `${courseLabel}|${facultyName}|${room || ''}`;
+            if (!seenKeys.has(dedupeKey)) {
+              seenKeys.add(dedupeKey);
+              uniqueSlots.push({
+                id: String(entry.id),
+                course_label: courseLabel,
+                faculty_name: facultyName,
+                room,
+                is_hod: isHod,
+              });
+            }
+          }
+          return {
+            period: slot.period,
+            time_range: slot.timeRange,
+            slots: uniqueSlots,
+          };
+        });
+        return {
+          day_of_week: day.day_of_week,
+          day_name: day.name,
+          periods,
+        };
+      });
+
+      return {
+        class_code: classCode || null,
+        batch_info: batchInfo,
+        entry_count: matchedEntries.length,
+        grid,
+      } as unknown as T;
+    }
+
+    // 4. Student Notifications (HOD availability, teaching-faculty availability, new documents/forms, new procedures)
     if (route === '/student/notifications') {
       const user = await getCurrentUserProfile();
       if (!user) throw new ApiError('Authentication required', 401);
 
       const { data: stu } = await supabase
         .from('student_profiles')
-        .select('id, class_code, year, section, last_seen_notifications_at')
+        .select('*')
         .eq('user_id', user.id)
         .maybeSingle();
 
       const lastSeen = stu?.last_seen_notifications_at || '1970-01-01T00:00:00Z';
+      const dismissedSet = new Set<string>(
+        Array.isArray((stu as RecordItem | null)?.dismissed_notifications)
+          ? ((stu as RecordItem).dismissed_notifications as unknown[]).map((id) => String(id))
+          : [],
+      );
 
-      let facultyIds: string[] = [];
-      if (stu && (stu.class_code || stu.section || stu.year)) {
-        const { data: entries } = await supabase
-          .from('student_timetable_view')
-          .select('faculty_id, class_code');
+      // Fetch teaching faculty IDs for the student's class + HOD faculty IDs in parallel
+      const [entriesRes, hodFacRes, docsRes, procsRes] = await Promise.all([
+        stu && (stu.class_code || stu.section || stu.year)
+          ? supabase.from('student_timetable_view').select('faculty_id, class_code')
+          : Promise.resolve({ data: [] as Array<{ faculty_id: string; class_code: string }> }),
+        supabase
+          .from('faculty_profiles')
+          .select('id, faculty_alias, designation, full_name')
+          .eq('is_active', true),
+        supabase
+          .from('documents')
+          .select('id, title, category, created_at')
+          .eq('is_active', true)
+          .order('created_at', { ascending: false })
+          .limit(15),
+        supabase
+          .from('procedures')
+          .select('id, title, category, created_at')
+          .eq('is_active', true)
+          .order('created_at', { ascending: false })
+          .limit(15),
+      ]);
 
-        facultyIds = Array.from(
-          new Set(
-            (entries || [])
-              .filter((e) => matchesStudentClass(e as RecordItem, stu as RecordItem))
-              .map((e) => String(e.faculty_id))
-              .filter(Boolean),
-          ),
-        );
+      const hodNameById = new Map<string, string>();
+      const hodIdSet = new Set<string>();
+      for (const f of hodFacRes.data || []) {
+        if (isHodFaculty(f as RecordItem)) {
+          const fid = String(f.id);
+          hodIdSet.add(fid);
+          hodNameById.set(fid, String((f as RecordItem).full_name || 'Head of Department'));
+        }
+      }
+      const hodIds = Array.from(hodIdSet);
+
+      const classFacultyIds = stu && (stu.class_code || stu.section || stu.year)
+        ? Array.from(
+            new Set(
+              (entriesRes.data || [])
+                .filter((e) => matchesStudentClass(e as RecordItem, stu as RecordItem))
+                .map((e) => String(e.faculty_id))
+                .filter((fid) => Boolean(fid) && !hodIdSet.has(fid)),
+            ),
+          )
+        : [];
+
+      const [facUpdatesRes, hodUpdatesRes] = await Promise.all([
+        classFacultyIds.length > 0 || !(stu && (stu.class_code || stu.section || stu.year))
+          ? (() => {
+              let q = supabase
+                .from('availability_updates')
+                .select(`
+                  id, faculty_id, status, message, note, day_of_week, period_number, starts_at, expires_at, created_at,
+                  faculty:faculty_profiles(full_name, cabin, faculty_alias, designation)
+                `)
+                .order('created_at', { ascending: false })
+                .limit(20);
+              if (classFacultyIds.length > 0) {
+                q = q.in('faculty_id', classFacultyIds);
+              }
+              return q;
+            })()
+          : Promise.resolve({ data: [] as RecordItem[], error: null }),
+        hodIds.length > 0
+          ? supabase
+              .from('availability_updates')
+              .select('id, faculty_id, status, message, note, created_at')
+              .in('faculty_id', hodIds)
+              .in('status', ['In cabin', 'Not in cabin'])
+              .order('created_at', { ascending: false })
+              .limit(10)
+          : Promise.resolve({ data: [] as RecordItem[], error: null }),
+      ]);
+
+      if (facUpdatesRes.error) throw new ApiError(facUpdatesRes.error.message, 500);
+      if (hodUpdatesRes.error) throw new ApiError(hodUpdatesRes.error.message, 500);
+
+      const notifications: RecordItem[] = [];
+
+      // 4a. HOD cabin availability notifications (always included for all students, using HOD's real name)
+      for (const u of hodUpdatesRes.data || []) {
+        const nid = `hod-${String(u.id)}`;
+        if (dismissedSet.has(nid)) continue;
+        notifications.push({
+          id: nid,
+          type: 'hod_availability',
+          faculty_name: hodNameById.get(String(u.faculty_id)) || 'Head of Department',
+          period_text: '',
+          status: String(u.status),
+          note: String(u.note || u.message || ''),
+          created_at: String(u.created_at),
+          is_unread: String(u.created_at) > lastSeen,
+          link: '/app/faculty-availability',
+        });
       }
 
-      // Query availability updates for student's faculty
-      let updatesQuery = supabase
-        .from('availability_updates')
-        .select(`
-          id, faculty_id, status, message, note, day_of_week, period_number, starts_at, expires_at, created_at,
-          faculty:faculty_profiles(full_name, cabin)
-        `)
-        .order('created_at', { ascending: false })
-        .limit(25);
-
-      if (facultyIds.length > 0) {
-        updatesQuery = updatesQuery.in('faculty_id', facultyIds);
-      }
-
-      const { data: updates, error } = await updatesQuery;
-      if (error) throw new ApiError(error.message, 500);
-
-      const notifications = (updates || []).map((u) => {
-        const fac = (Array.isArray(u.faculty) ? u.faculty[0] : u.faculty) as unknown as RecordItem;
+      // 4b. Class teaching-faculty availability notifications
+      for (const u of facUpdatesRes.data || []) {
+        const nid = `fac-${String(u.id)}`;
+        if (dismissedSet.has(nid)) continue;
+        const fac = (Array.isArray(u.faculty) ? u.faculty[0] : u.faculty) as unknown as RecordItem | undefined;
+        if (hodIdSet.has(String(u.faculty_id)) || isHodFaculty(fac)) continue;
         const facName = fac?.full_name || 'Faculty';
-        const dayStr = getDayName(u.day_of_week);
-        const periodSlot = getPeriodSlot(u.period_number);
+        const dayStr = getDayName(Number(u.day_of_week));
+        const periodSlot = getPeriodSlot(Number(u.period_number));
         const periodStr = periodSlot ? periodSlot.label : u.period_number ? `Period ${u.period_number}` : '';
         const slotText = [dayStr, periodStr].filter(Boolean).join(' ');
 
-        return {
-          id: u.id,
+        notifications.push({
+          id: nid,
+          type: 'faculty_availability',
           faculty_name: facName,
           period_text: slotText || 'Free Period',
-          status: u.status,
-          note: u.note || u.message || '',
-          created_at: u.created_at,
-          is_unread: u.created_at > lastSeen,
-        };
-      });
+          status: String(u.status),
+          note: String(u.note || u.message || ''),
+          created_at: String(u.created_at),
+          is_unread: String(u.created_at) > lastSeen,
+          link: '/app/my-faculty',
+        });
+      }
 
-      const unreadCount = notifications.filter((n) => n.is_unread).length;
-      return { notifications, unread_count: unreadCount } as unknown as T;
+      // 4c. Newly added forms / documents
+      for (const d of docsRes.data || []) {
+        const nid = `doc-${String(d.id)}`;
+        if (dismissedSet.has(nid)) continue;
+        notifications.push({
+          id: nid,
+          type: 'document',
+          title: String(d.title || 'New document'),
+          category: String(d.category || 'Document'),
+          faculty_name: 'Department Office',
+          status: 'Added',
+          period_text: '',
+          note: '',
+          created_at: String(d.created_at),
+          is_unread: String(d.created_at) > lastSeen,
+          link: '/app/documents',
+        });
+      }
+
+      // 4d. Newly added procedures
+      for (const p of procsRes.data || []) {
+        const nid = `proc-${String(p.id)}`;
+        if (dismissedSet.has(nid)) continue;
+        notifications.push({
+          id: nid,
+          type: 'procedure',
+          title: String(p.title || 'New procedure'),
+          category: String(p.category || 'Procedure'),
+          faculty_name: 'Department Office',
+          status: 'Added',
+          period_text: '',
+          note: '',
+          created_at: String(p.created_at),
+          is_unread: String(p.created_at) > lastSeen,
+          link: '/app/procedures',
+        });
+      }
+
+      notifications.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+      const limited = notifications.slice(0, 25);
+      const unreadCount = limited.filter((n) => n.is_unread).length;
+      return { notifications: limited, unread_count: unreadCount } as unknown as T;
     }
 
     // 5. In-Charges (reuses student_timetable_view + enrichFacultyWithFreePeriods like "My faculty")
@@ -886,7 +1216,7 @@ export const api = {
           is_year_coordinator: r.is_year_coordinator,
           is_custom_role: r.is_custom_role,
           faculty_id: facId,
-          faculty_name: isHod ? 'HOD' : (fac?.full_name || 'Unassigned'),
+          faculty_name: fac?.full_name || (isHod ? 'Head of Department' : 'Unassigned'),
           cabin: isHod ? 'Department Office' : (fac?.cabin || '—'),
           email: isHod ? 'hod@kare.ac.in' : (fac?.email || '—'),
           phone: isHod ? 'Department Office' : (fac?.phone || '—'),
@@ -949,6 +1279,166 @@ export const api = {
       }));
 
       return mapped as unknown as T;
+    }
+
+    // 5c. Class Coordinators & Change History (HOD & Admin)
+    if (route === '/class-coordinators') {
+      const user = await getCurrentUserProfile();
+      if (!user || (user.role !== 'hod' && user.role !== 'admin')) {
+        throw new ApiError('Access restricted to department leadership', 403);
+      }
+
+      const [coordRes, stuRes, ttRes, histRes] = await Promise.all([
+        supabase
+          .from('class_coordinators')
+          .select(`
+            id, class_code, faculty_id, assigned_at, updated_at,
+            faculty:faculty_profiles(id, faculty_id, faculty_alias, full_name, designation, cabin, email, phone, office_hours, is_active)
+          `)
+          .order('class_code'),
+        supabase.from('student_profiles').select('class_code, section, year'),
+        supabase.from('student_timetable_view').select('class_code'),
+        supabase
+          .from('class_coordinator_history')
+          .select(`
+            id, class_code, old_faculty_id, old_faculty_name,
+            new_faculty_id, new_faculty_name, changed_by, changed_at,
+            changer:profiles(display_name, email)
+          `)
+          .order('changed_at', { ascending: false })
+          .limit(100),
+      ]);
+
+      if (coordRes.error) throw new ApiError(coordRes.error.message, 500);
+      if (histRes.error) throw new ApiError(histRes.error.message, 500);
+
+      const sectionCodes = new Set<string>();
+      const studentCounts = new Map<string, number>();
+
+      for (const s of stuRes.data || []) {
+        const rawCode = String(s.class_code || s.section || '').trim().toUpperCase();
+        if (!rawCode) continue;
+        const batchInfo = resolveStudentBatchInfo(rawCode, s.year);
+        if (batchInfo.is_graduated) continue;
+        sectionCodes.add(rawCode);
+        studentCounts.set(rawCode, (studentCounts.get(rawCode) || 0) + 1);
+      }
+
+      for (const t of ttRes.data || []) {
+        const raw = String(t.class_code || '').trim().toUpperCase();
+        if (!raw) continue;
+        for (const token of raw.split(/[,/;\s]+/).filter(Boolean)) {
+          const batch = extractBatchFromClassCode(token);
+          if (batch && !isBatchGraduated(batch)) {
+            sectionCodes.add(token);
+          }
+        }
+      }
+
+      const coordMap = new Map<string, any>();
+      const facultySections: Record<string, string[]> = {};
+
+      for (const row of coordRes.data || []) {
+        const code = String(row.class_code || '').trim().toUpperCase();
+        if (!code) continue;
+        sectionCodes.add(code);
+        coordMap.set(code, row);
+        const fac = (Array.isArray(row.faculty) ? row.faculty[0] : row.faculty) as unknown as RecordItem | undefined;
+        if (fac?.id && fac.is_active !== false) {
+          const fid = String(fac.id);
+          facultySections[fid] = facultySections[fid] ? [...facultySections[fid], code] : [code];
+        }
+      }
+
+      const sections = Array.from(sectionCodes)
+        .sort((a, b) => a.localeCompare(b))
+        .map((code) => {
+          const row = coordMap.get(code);
+          const fac = (Array.isArray(row?.faculty) ? row?.faculty[0] : row?.faculty) as unknown as RecordItem | undefined;
+          const activeFac = fac && fac.is_active !== false ? fac : null;
+          const batchInfo = resolveStudentBatchInfo(code);
+          return {
+            id: row?.id || null,
+            class_code: code,
+            batch: batchInfo.batch,
+            year_label: batchInfo.year_label,
+            student_count: studentCounts.get(code) || 0,
+            faculty_id: activeFac ? String(activeFac.id) : null,
+            faculty_name: activeFac ? String(activeFac.full_name || 'Faculty') : 'Unassigned',
+            designation: activeFac ? String(activeFac.designation || 'Faculty') : '—',
+            cabin: activeFac ? String(activeFac.cabin || '—') : '—',
+            email: activeFac ? String(activeFac.email || '—') : '—',
+            phone: activeFac ? String(activeFac.phone || '—') : '—',
+            office_hours: activeFac ? String(activeFac.office_hours || '—') : '—',
+            assigned_at: row?.assigned_at || null,
+          };
+        });
+
+      const history = (histRes.data || []).map((h: any) => ({
+        id: h.id,
+        class_code: h.class_code,
+        old_faculty_name: h.old_faculty_name || 'Unassigned',
+        new_faculty_name: h.new_faculty_name || 'Unassigned',
+        changed_at: h.changed_at,
+        changed_by_name: h.changer?.display_name || h.changer?.email || 'Leadership',
+      }));
+
+      return { sections, history, faculty_sections: facultySections } as unknown as T;
+    }
+
+    // 5d. Faculty: My Coordinated Sections & Students
+    if (route === '/faculty/my-coordinated-students') {
+      const user = await getCurrentUserProfile();
+      if (!user) throw new ApiError('Authentication required', 401);
+
+      const fac = await resolveFacultyForUser(user);
+      if (!fac?.id) {
+        return { faculty: null, sections: [], students: [] } as unknown as T;
+      }
+
+      const { data: coordRows, error: cErr } = await supabase
+        .from('class_coordinators')
+        .select('id, class_code, assigned_at')
+        .eq('faculty_id', fac.id)
+        .order('class_code');
+
+      if (cErr) throw new ApiError(cErr.message, 500);
+
+      const sectionCodes = Array.from(
+        new Set((coordRows || []).map((c) => String(c.class_code || '').trim().toUpperCase()).filter(Boolean)),
+      );
+
+      if (sectionCodes.length === 0) {
+        return { faculty: fac, sections: [], students: [] } as unknown as T;
+      }
+
+      const { data: stuRows, error: sErr } = await supabase
+        .from('student_profiles')
+        .select(`
+          id, user_id, student_id, register_number, section, year, class_code,
+          phone, parent_name, parent_phone, address, created_at,
+          profile:profiles(id, display_name, email, is_active)
+        `)
+        .order('register_number', { ascending: true });
+
+      if (sErr) throw new ApiError(sErr.message, 500);
+
+      const sectionSet = new Set(sectionCodes);
+      const students = (stuRows || [])
+        .map((s) => mapStudentDirectoryRow(s))
+        .filter((s) => sectionSet.has(String(s.class_code || '').trim().toUpperCase()));
+
+      const sections = sectionCodes.map((code) => {
+        const batchInfo = resolveStudentBatchInfo(code);
+        return {
+          class_code: code,
+          batch: batchInfo.batch,
+          year_label: batchInfo.year_label,
+          student_count: students.filter((s) => String(s.class_code).toUpperCase() === code).length,
+        };
+      });
+
+      return { faculty: fac, sections, students } as unknown as T;
     }
 
     // 6. Procedures
@@ -1511,6 +2001,10 @@ export const api = {
           section,
           year,
           class_code,
+          phone,
+          parent_name,
+          parent_phone,
+          address,
           created_at,
           profile:profiles(id, display_name, email, is_active)
         `)
@@ -1518,28 +2012,7 @@ export const api = {
 
       if (error) throw new ApiError(error.message, 500);
 
-      const mapped = (data || []).map((s: any) => {
-        const regNo = s.register_number || s.student_id || '—';
-        const profileEmail = s.profile?.email;
-        const autoEmail = regNo !== '—' ? `${regNo}@kare.ac.in` : '—';
-        const batchInfo = resolveStudentBatchInfo(s.class_code || s.section, s.year);
-        return {
-          id: s.id,
-          user_id: s.user_id,
-          register_number: regNo,
-          student_id: s.student_id || regNo,
-          name: s.profile?.display_name || 'Student',
-          display_name: s.profile?.display_name || 'Student',
-          email: profileEmail || autoEmail,
-          class_code: s.class_code || s.section || '—',
-          batch: batchInfo.batch,
-          is_graduated: batchInfo.is_graduated,
-          year: batchInfo.year ?? '—',
-          year_label: batchInfo.year_label,
-          section: s.section || '—',
-          is_active: (s.profile?.is_active ?? true) && !batchInfo.is_graduated,
-        };
-      });
+      const mapped = (data || []).map((s: any) => mapStudentDirectoryRow(s));
 
       return mapped as unknown as T;
     }
@@ -1794,6 +2267,47 @@ export const api = {
 
       if (error) throw new ApiError(error.message, 400);
       return { success: true } as unknown as T;
+    }
+
+    // 3b. Dismiss / Remove Student Notification(s)
+    if (route === '/student/notifications/dismiss') {
+      const user = await getCurrentUserProfile();
+      if (!user) throw new ApiError('Authentication required', 401);
+
+      const payload = (body || {}) as { id?: string; ids?: string[] };
+      const incoming = [
+        ...(payload.id ? [String(payload.id).trim()] : []),
+        ...(Array.isArray(payload.ids) ? payload.ids.map((v) => String(v).trim()) : []),
+      ].filter(Boolean);
+
+      if (incoming.length === 0) {
+        return { success: true, dismissed_notifications: [] } as unknown as T;
+      }
+
+      const { data: stu, error: fetchErr } = await supabase
+        .from('student_profiles')
+        .select('id, dismissed_notifications')
+        .eq('user_id', user.id)
+        .maybeSingle();
+
+      if (fetchErr) throw new ApiError(fetchErr.message, 400);
+      if (!stu) throw new ApiError('Student profile not found', 404);
+
+      const current = Array.isArray((stu as RecordItem).dismissed_notifications)
+        ? ((stu as RecordItem).dismissed_notifications as unknown[]).map((v) => String(v))
+        : [];
+      const next = Array.from(new Set([...current, ...incoming])).slice(-200);
+
+      const { error: updErr } = await supabase
+        .from('student_profiles')
+        .update({
+          dismissed_notifications: next,
+          last_seen_notifications_at: new Date().toISOString(),
+        })
+        .eq('user_id', user.id);
+
+      if (updErr) throw new ApiError(updErr.message, 400);
+      return { success: true, dismissed_notifications: next } as unknown as T;
     }
 
     // 4. Update or report Faculty Availability (Supports free periods and HOD manual status)
@@ -2461,6 +2975,132 @@ export const api = {
       return { success: true } as unknown as T;
     }
 
+    // 9f. Assign / Reassign Section Class Coordinator (HOD & Admin, max 2 sections per faculty) with History
+    if (route === '/class-coordinators/assign') {
+      const user = await getCurrentUserProfile();
+      if (!user || (user.role !== 'hod' && user.role !== 'admin')) {
+        throw new ApiError('Access restricted to department leadership', 403);
+      }
+
+      const { class_code, faculty_id } = (body || {}) as { class_code?: string; faculty_id?: string };
+      const sectionCode = (class_code || '').trim().toUpperCase();
+      if (!sectionCode || !/^[0-9]{2}[A-Za-z0-9]+$/.test(sectionCode)) {
+        throw new ApiError('Valid section class code (e.g. 24S01) is required.', 400);
+      }
+      if (!faculty_id) {
+        throw new ApiError('Faculty selection is required.', 400);
+      }
+
+      // Check existing assignments for this faculty (max 2 sections per faculty)
+      const { data: facSections, error: cntErr } = await supabase
+        .from('class_coordinators')
+        .select('id, class_code')
+        .eq('faculty_id', faculty_id);
+      if (cntErr) throw new ApiError(cntErr.message, 500);
+
+      const otherSections = (facSections || []).filter(
+        (r) => String(r.class_code || '').trim().toUpperCase() !== sectionCode,
+      );
+      if (otherSections.length >= 2) {
+        throw new ApiError(
+          `This faculty member already coordinates 2 sections (${otherSections.map((r) => r.class_code).join(', ')}). A faculty member can coordinate at most 2 sections.`,
+          400,
+        );
+      }
+
+      const [{ data: existingCoord }, { data: newFac, error: facErr }] = await Promise.all([
+        supabase
+          .from('class_coordinators')
+          .select('id, faculty_id, faculty:faculty_profiles(id, full_name)')
+          .ilike('class_code', sectionCode)
+          .maybeSingle(),
+        supabase
+          .from('faculty_profiles')
+          .select('id, full_name')
+          .eq('id', faculty_id)
+          .single(),
+      ]);
+
+      if (facErr || !newFac) {
+        throw new ApiError('Selected faculty member was not found.', 404);
+      }
+
+      const oldFacId = existingCoord?.faculty_id ? String(existingCoord.faculty_id) : null;
+      const oldFac = (Array.isArray(existingCoord?.faculty) ? existingCoord?.faculty[0] : existingCoord?.faculty) as unknown as RecordItem | undefined;
+      const oldFacName = oldFac?.full_name ? String(oldFac.full_name) : 'Unassigned';
+      const newFacName = String(newFac.full_name || 'Faculty');
+
+      const { data: saved, error: upsertErr } = await supabase
+        .from('class_coordinators')
+        .upsert(
+          {
+            class_code: sectionCode,
+            faculty_id,
+            assigned_by: user.id,
+            assigned_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'class_code' },
+        )
+        .select()
+        .single();
+
+      if (upsertErr) throw new ApiError(upsertErr.message, 400);
+
+      if (oldFacId !== faculty_id) {
+        await supabase.from('class_coordinator_history').insert({
+          class_code: sectionCode,
+          old_faculty_id: oldFacId,
+          old_faculty_name: oldFacName,
+          new_faculty_id: faculty_id,
+          new_faculty_name: newFacName,
+          changed_by: user.id,
+          changed_at: new Date().toISOString(),
+        });
+      }
+
+      return saved as unknown as T;
+    }
+
+    // 9g. Remove Section Class Coordinator (HOD & Admin) with History
+    if (route === '/class-coordinators/remove') {
+      const user = await getCurrentUserProfile();
+      if (!user || (user.role !== 'hod' && user.role !== 'admin')) {
+        throw new ApiError('Access restricted to department leadership', 403);
+      }
+
+      const { class_code } = (body || {}) as { class_code?: string };
+      const sectionCode = (class_code || '').trim().toUpperCase();
+      if (!sectionCode) throw new ApiError('class_code is required.', 400);
+
+      const { data: existingCoord } = await supabase
+        .from('class_coordinators')
+        .select('id, faculty_id, faculty:faculty_profiles(id, full_name)')
+        .ilike('class_code', sectionCode)
+        .maybeSingle();
+
+      if (existingCoord) {
+        const oldFac = (Array.isArray(existingCoord.faculty) ? existingCoord.faculty[0] : existingCoord.faculty) as unknown as RecordItem | undefined;
+        await supabase.from('class_coordinator_history').insert({
+          class_code: sectionCode,
+          old_faculty_id: existingCoord.faculty_id,
+          old_faculty_name: oldFac?.full_name ? String(oldFac.full_name) : 'Faculty',
+          new_faculty_id: null,
+          new_faculty_name: 'Unassigned',
+          changed_by: user.id,
+          changed_at: new Date().toISOString(),
+        });
+
+        const { error: delErr } = await supabase
+          .from('class_coordinators')
+          .delete()
+          .eq('id', existingCoord.id);
+        if (delErr) throw new ApiError(delErr.message, 400);
+      }
+
+      return { success: true } as unknown as T;
+    }
+
     // 10. AI Assistant Chat
     if (route === '/chat') {
       const { question } = (body as { question: string }) || {};
@@ -2646,6 +3286,10 @@ export const api = {
         name: string;
         class_code: string;
         year?: number | string;
+        phone?: string;
+        parent_name?: string;
+        parent_phone?: string;
+        address?: string;
       };
 
       const regNo = (payload.register_number || '').trim();
@@ -2706,6 +3350,10 @@ export const api = {
           class_code: classCode,
           section: classCode,
           year: calculatedYear,
+          phone: payload.phone?.trim() || null,
+          parent_name: payload.parent_name?.trim() || null,
+          parent_phone: payload.parent_phone?.trim() || null,
+          address: payload.address?.trim() || null,
         })
         .select()
         .single();
@@ -2847,6 +3495,10 @@ export const api = {
         name: string;
         class_code: string;
         year: number | string;
+        phone?: string;
+        parent_name?: string;
+        parent_phone?: string;
+        address?: string;
       }>;
 
       if (!Array.isArray(rows) || rows.length === 0) {
@@ -2859,7 +3511,11 @@ export const api = {
         const yearNum = resolveStudentBatchInfo(classCode, row.year).year;
         const email = `${regNo.toLowerCase()}@kare.ac.in`;
         const displayName = (row.name || regNo).trim();
-        return { regNo, classCode, yearNum, email, displayName };
+        const phone = (row.phone || '').trim() || null;
+        const parentName = (row.parent_name || '').trim() || null;
+        const parentPhone = (row.parent_phone || '').trim() || null;
+        const address = (row.address || '').trim() || null;
+        return { regNo, classCode, yearNum, email, displayName, phone, parentName, parentPhone, address };
       });
 
       const { data: existingStuRows } = await supabase
@@ -2929,6 +3585,10 @@ export const api = {
           class_code: item.classCode,
           section: item.classCode,
           year: item.yearNum,
+          phone: item.phone,
+          parent_name: item.parentName,
+          parent_phone: item.parentPhone,
+          address: item.address,
         });
         if (insErr) {
           rowErrors.push({ email: item.email, error: insErr.message });
@@ -3208,6 +3868,127 @@ export const api = {
       }
 
       return updatedFac as unknown as T;
+    }
+
+    // 1b. Admin or Faculty Class Coordinator updates student details
+    if (route.startsWith('/students/')) {
+      const id = route.replace('/students/', '').trim();
+      if (!id) throw new ApiError('Student ID is required', 400);
+
+      const user = await getCurrentUserProfile();
+      if (!user || (user.role !== 'admin' && user.role !== 'faculty')) {
+        throw new ApiError('Only administrators or assigned faculty class coordinators can update student records.', 403);
+      }
+
+      const { data: existingStu, error: fetchErr } = await supabase
+        .from('student_profiles')
+        .select('id, user_id, student_id, register_number, class_code, section, year')
+        .eq('id', id)
+        .single();
+
+      if (fetchErr || !existingStu) {
+        throw new ApiError('Student record not found', 404);
+      }
+
+      const payload = (body || {}) as Record<string, unknown>;
+      const isAdmin = user.role === 'admin';
+
+      if (!isAdmin) {
+        const fac = await resolveFacultyForUser(user);
+        if (!fac?.id) {
+          throw new ApiError('Faculty profile not found for your account.', 403);
+        }
+        const stuSection = String(existingStu.class_code || existingStu.section || '').trim().toUpperCase();
+        const { data: coordMatch } = await supabase
+          .from('class_coordinators')
+          .select('id')
+          .eq('faculty_id', fac.id)
+          .ilike('class_code', stuSection)
+          .maybeSingle();
+
+        if (!coordMatch) {
+          throw new ApiError('You can only edit personal details for students in sections where you are the Class Coordinator.', 403);
+        }
+
+        if (
+          (payload.register_number !== undefined && String(payload.register_number).trim() !== String(existingStu.register_number || existingStu.student_id || '').trim()) ||
+          (payload.class_code !== undefined && String(payload.class_code).trim().toUpperCase() !== stuSection) ||
+          payload.name !== undefined ||
+          payload.display_name !== undefined
+        ) {
+          throw new ApiError('Only administrators can modify register number, student name, or class code.', 403);
+        }
+      }
+
+      const updateData: Record<string, unknown> = {};
+      if (payload.phone !== undefined) updateData.phone = payload.phone ? String(payload.phone).trim() : null;
+      if (payload.parent_name !== undefined) updateData.parent_name = payload.parent_name ? String(payload.parent_name).trim() : null;
+      if (payload.parent_phone !== undefined) updateData.parent_phone = payload.parent_phone ? String(payload.parent_phone).trim() : null;
+      if (payload.address !== undefined) updateData.address = payload.address ? String(payload.address).trim() : null;
+
+      if (isAdmin) {
+        if (payload.register_number !== undefined) {
+          const nextReg = String(payload.register_number || '').trim();
+          if (!nextReg || /\s/.test(nextReg) || !/^[A-Za-z0-9_-]+$/.test(nextReg)) {
+            throw new ApiError('Register number must contain only letters, digits, underscores, or hyphens (no spaces).', 400);
+          }
+          if (nextReg.length < 6) {
+            throw new ApiError('Register number must be at least 6 characters.', 400);
+          }
+          const currentReg = String(existingStu.register_number || existingStu.student_id || '').trim();
+          if (nextReg.toLowerCase() !== currentReg.toLowerCase()) {
+            const { data: dupStu } = await supabase
+              .from('student_profiles')
+              .select('id')
+              .or(`student_id.eq.${nextReg},register_number.eq.${nextReg}`)
+              .neq('id', id)
+              .maybeSingle();
+            if (dupStu) {
+              throw new ApiError(`Another student already uses register number ${nextReg}.`, 409);
+            }
+          }
+          updateData.register_number = nextReg;
+          updateData.student_id = nextReg;
+        }
+
+        if (payload.class_code !== undefined) {
+          const nextClassCode = String(payload.class_code || '').trim().toUpperCase();
+          if (!nextClassCode || !/^[0-9]{2}[A-Za-z0-9]+$/.test(nextClassCode)) {
+            throw new ApiError('Valid class_code with batch prefix (e.g. 24S01) is required.', 400);
+          }
+          const batchInfo = resolveStudentBatchInfo(nextClassCode);
+          updateData.class_code = nextClassCode;
+          updateData.section = nextClassCode;
+          updateData.year = batchInfo.year;
+        }
+      }
+
+      let updatedStudent = existingStu;
+      if (Object.keys(updateData).length > 0) {
+        const { data: updatedRow, error: stuErr } = await supabase
+          .from('student_profiles')
+          .update(updateData)
+          .eq('id', id)
+          .select()
+          .single();
+
+        if (stuErr) throw new ApiError(stuErr.message, 400);
+        updatedStudent = updatedRow;
+      }
+
+      if (isAdmin && (payload.name !== undefined || payload.display_name !== undefined)) {
+        const nextName = String(payload.name ?? payload.display_name ?? '').trim();
+        if (!nextName) throw new ApiError('Student name cannot be empty.', 400);
+        if (existingStu.user_id) {
+          const { error: profErr } = await supabase
+            .from('profiles')
+            .update({ display_name: nextName })
+            .eq('id', existingStu.user_id);
+          if (profErr) throw new ApiError(profErr.message, 400);
+        }
+      }
+
+      return updatedStudent as unknown as T;
     }
 
     // 1. Faculty updates own profile (cabin, phone, office_hours, bio)

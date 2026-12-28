@@ -769,4 +769,524 @@ describe('Campus Connect public landing page', () => {
       vi.restoreAllMocks();
     }
   });
+
+  it('shows student personal details + Class Coordinator name, cabin, and contact details on Student Profile', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'stu-1' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase.auth, 'onAuthStateChange').mockReturnValue({
+      data: { subscription: { id: 'sub-1', callback: vi.fn(), unsubscribe: vi.fn() } },
+    } as never);
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'stu-1', email: '99240040112@kare.ac.in', role: 'student', display_name: 'Arun Kumar', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: 'sp-1',
+                  student_id: '99240040112',
+                  register_number: '99240040112',
+                  class_code: '24S01',
+                  section: '24S01',
+                  year: 3,
+                  phone: '+91 9876543210',
+                  parent_name: 'Mr. R. Kumar',
+                  parent_phone: '+91 9876501234',
+                  address: '45 Anna Nagar, Madurai',
+                },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'class_coordinators') {
+        return {
+          select: () => ({
+            ilike: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: 'cc-1',
+                  class_code: '24S01',
+                  faculty: {
+                    id: 'fac-1',
+                    full_name: 'Dr. Priya Nair',
+                    designation: 'Associate Professor',
+                    cabin: 'Block 8 - 302',
+                    email: 'faculty3@kare.ac.in',
+                    phone: '+91 9443322110',
+                    office_hours: 'Mon/Wed 2-4 PM',
+                    is_active: true,
+                  },
+                },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({
+          order: async () => ({ data: [], error: null }),
+        }),
+      } as never;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/profile']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { level: 2, name: /Student Information/i })).toBeInTheDocument();
+    expect(screen.getByText('+91 9876543210')).toBeInTheDocument();
+    expect(screen.getByText('Mr. R. Kumar')).toBeInTheDocument();
+    expect(screen.getByText('+91 9876501234')).toBeInTheDocument();
+    expect(screen.getByText('45 Anna Nagar, Madurai')).toBeInTheDocument();
+
+    expect(screen.getByRole('heading', { level: 2, name: /Class Coordinator/i })).toBeInTheDocument();
+    expect(screen.getByText('Dr. Priya Nair')).toBeInTheDocument();
+    expect(screen.getByText('Block 8 - 302')).toBeInTheDocument();
+    expect(screen.getByText('faculty3@kare.ac.in')).toBeInTheDocument();
+    expect(screen.getByText('+91 9443322110')).toBeInTheDocument();
+  });
+
+  it('shows Class Coordinator Details with change history to HOD and Admin, and Coordinated Students editor to Faculty', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'hod-1' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase.auth, 'onAuthStateChange').mockReturnValue({
+      data: { subscription: { id: 'sub-1', callback: vi.fn(), unsubscribe: vi.fn() } },
+    } as never);
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'hod-1', email: 'hod@kare.ac.in', role: 'hod', display_name: 'HOD', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'class_coordinators') {
+        return {
+          select: () => ({
+            order: async () => ({
+              data: [
+                {
+                  id: 'cc-1',
+                  class_code: '24S01',
+                  faculty_id: 'fac-1',
+                  faculty: {
+                    id: 'fac-1',
+                    full_name: 'Faculty 1',
+                    designation: 'Assistant Professor',
+                    cabin: 'Block 8 - 101',
+                    email: 'faculty1@kare.ac.in',
+                    phone: '+91 9000011111',
+                    office_hours: 'Fri 2-4 PM',
+                    is_active: true,
+                  },
+                },
+              ],
+              error: null,
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'class_coordinator_history') {
+        return {
+          select: () => ({
+            order: () => ({
+              limit: async () => ({
+                data: [
+                  {
+                    id: 'hist-1',
+                    class_code: '24S01',
+                    old_faculty_name: 'Faculty 5',
+                    new_faculty_name: 'Faculty 1',
+                    changed_at: '2026-12-28T10:00:00Z',
+                    changer: { display_name: 'HOD' },
+                  },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_profiles') {
+        return {
+          select: async () => ({ data: [{ class_code: '24S01', section: '24S01', year: 3 }], error: null }),
+        } as never;
+      }
+      if (table === 'student_timetable_view') {
+        return {
+          select: async () => ({ data: [{ class_code: '24S01' }], error: null }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: async () => ({
+                data: [{ id: 'fac-1', full_name: 'Faculty 1', designation: 'Assistant Professor', cabin: 'Block 8 - 101', is_active: true, assignments: [] }],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({ order: async () => ({ data: [], error: null }) }),
+      } as never;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/class-coordinators']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: /Class Coordinator Details/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Class coordinator details/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: /Class Coordinator Change History/i })).toBeInTheDocument();
+    expect(screen.getByText('Faculty 5')).toBeInTheDocument();
+    expect(screen.getAllByText('Faculty 1').length).toBeGreaterThanOrEqual(1);
+    cleanup();
+    vi.restoreAllMocks();
+
+    // Verify Faculty Class Coordinator page renders student details and opens contact-only edit modal
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'fac-user-1' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase.auth, 'onAuthStateChange').mockReturnValue({
+      data: { subscription: { id: 'sub-2', callback: vi.fn(), unsubscribe: vi.fn() } },
+    } as never);
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'fac-user-1', email: 'faculty1@kare.ac.in', role: 'faculty', display_name: 'Faculty 1', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'fac-1', user_id: 'fac-user-1', email: 'faculty1@kare.ac.in', full_name: 'Faculty 1', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'class_coordinators') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: async () => ({ data: [{ id: 'cc-1', class_code: '24S01' }], error: null }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_profiles') {
+        return {
+          select: () => ({
+            order: async () => ({
+              data: [
+                {
+                  id: 'sp-1',
+                  user_id: 'stu-1',
+                  student_id: '99240040112',
+                  register_number: '99240040112',
+                  class_code: '24S01',
+                  section: '24S01',
+                  year: 3,
+                  phone: '+91 9876543210',
+                  parent_name: 'Mr. R. Kumar',
+                  parent_phone: '+91 9876501234',
+                  address: '45 Anna Nagar, Madurai',
+                  profile: { id: 'stu-1', display_name: 'Arun Kumar', email: '99240040112@kare.ac.in', is_active: true },
+                },
+              ],
+              error: null,
+            }),
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({ order: async () => ({ data: [], error: null }) }),
+      } as never;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/my-class']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: /Coordinated Class Students/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Class coordinator$/i })).toBeInTheDocument();
+    expect(screen.getByText('99240040112')).toBeInTheDocument();
+    expect(screen.getByText('Arun Kumar')).toBeInTheDocument();
+    expect(screen.getByText('Mr. R. Kumar')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit Details/i }));
+    const dialog = await screen.findByRole('dialog', { name: /Edit Student Personal Details/i });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(/Register number, student name, and class code can only be edited by an administrator/i);
+  });
+
+  it('shows HOD availability, new documents, and procedures in Student bell notifications and renders My Class Timetable on Student Profile', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'stu-1' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase.auth, 'onAuthStateChange').mockReturnValue({
+      data: { subscription: { id: 'sub-3', callback: vi.fn(), unsubscribe: vi.fn() } },
+    } as never);
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'stu-1', email: '99240040112@kare.ac.in', role: 'student', display_name: 'Arun Kumar', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: 'sp-1',
+                  student_id: '99240040112',
+                  register_number: '99240040112',
+                  class_code: '24S01',
+                  section: '24S01',
+                  year: 3,
+                  last_seen_notifications_at: '2026-12-28T09:00:00Z',
+                },
+                error: null,
+              }),
+            }),
+          }),
+          update: () => ({
+            eq: async () => ({ error: null }),
+          }),
+        } as never;
+      }
+      if (table === 'class_coordinators') {
+        return {
+          select: () => ({
+            ilike: () => ({
+              maybeSingle: async () => ({ data: null, error: null }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_timetable_view') {
+        return {
+          select: () => ({
+            order: () => ({
+              order: async () => ({
+                data: [
+                  {
+                    id: 'tt-1',
+                    faculty_id: 'fac-1',
+                    class_code: '24S01',
+                    course_label: 'CS301 Operating Systems',
+                    room: '8301',
+                    day_of_week: 1,
+                    period_number: 1,
+                    faculty_name: 'Dr. Priya Nair',
+                    is_hod: false,
+                  },
+                ],
+                error: null,
+              }),
+            }),
+            then: (fn: (v: unknown) => unknown) =>
+              Promise.resolve(fn({ data: [{ faculty_id: 'fac-1', class_code: '24S01' }], error: null })),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: async () => ({
+              data: [{ id: 'hod-1', faculty_alias: 'faculty2', designation: 'Head of Department', full_name: 'Dr. Suresh Babu' }],
+              error: null,
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'documents') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: () => ({
+                limit: async () => ({
+                  data: [{ id: 'doc-1', title: 'Exam Fee Form', category: 'Forms', created_at: '2026-12-28T11:00:00Z' }],
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'procedures') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: () => ({
+                limit: async () => ({
+                  data: [{ id: 'proc-1', title: 'No Dues Clearance', category: 'Academic', created_at: '2026-12-28T10:30:00Z' }],
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'availability_updates') {
+        return {
+          select: (cols: string) => {
+            if (cols.includes('faculty:faculty_profiles')) {
+              return {
+                order: () => ({
+                  limit: () => ({
+                    in: async () => ({ data: [], error: null }),
+                  }),
+                }),
+              };
+            }
+            return {
+              in: () => ({
+                in: () => ({
+                  order: () => ({
+                    limit: async () => ({
+                      data: [{ id: 'hod-av-1', faculty_id: 'hod-1', status: 'In cabin', note: 'Available', created_at: '2026-12-28T12:00:00Z' }],
+                      error: null,
+                    }),
+                  }),
+                }),
+              }),
+            };
+          },
+        } as never;
+      }
+      return {
+        select: () => ({ order: async () => ({ data: [], error: null }) }),
+      } as never;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/profile']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { level: 2, name: /My Class Timetable/i })).toBeInTheDocument();
+    expect(screen.getByText('CS301 Operating Systems')).toBeInTheDocument();
+    expect(screen.getByText('Room 8301')).toBeInTheDocument();
+
+    const bellBtn = await screen.findByRole('button', { name: /Notifications/i });
+    fireEvent.click(bellBtn);
+    const popover = await screen.findByRole('region', { name: /Notifications list/i });
+    expect(popover).toHaveTextContent(/Dr\. Suresh Babu/i);
+    expect(popover).toHaveTextContent(/In cabin/i);
+    expect(popover).toHaveTextContent(/Exam Fee Form/i);
+    expect(popover).toHaveTextContent(/No Dues Clearance/i);
+
+    const removeButtons = screen.getAllByRole('button', { name: /Remove notification/i });
+    expect(removeButtons).toHaveLength(3);
+    fireEvent.click(removeButtons[0]);
+    expect(popover).not.toHaveTextContent(/Dr\. Suresh Babu/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /Clear all/i }));
+    expect(popover).toHaveTextContent(/No recent updates/i);
+  });
+
+  it('shows the student own class count on Student Overview Enrolled students card', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'stu-1' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase.auth, 'onAuthStateChange').mockReturnValue({
+      data: { subscription: { id: 'sub-stu-overview', callback: vi.fn(), unsubscribe: vi.fn() } },
+    } as never);
+    vi.spyOn(supabase, 'rpc').mockResolvedValue({ data: 54, error: null } as never);
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'stu-1', email: '99240040112@kare.ac.in', role: 'student', display_name: 'Arun Kumar', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_profiles') {
+        return {
+          select: () => ({
+            eq: async () => ({
+              data: [{ id: 'sp-1', class_code: '24S01', section: '24S01', year: 3 }],
+              error: null,
+            }),
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({
+          eq: async () => ({ data: [], count: 8, error: null }),
+          then: (fn: (v: unknown) => unknown) => Promise.resolve(fn({ data: [], count: 8, error: null })),
+        }),
+      } as never;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Enrolled students (24S01)')).toBeInTheDocument();
+    expect(screen.getByText('54')).toBeInTheDocument();
+  });
 });

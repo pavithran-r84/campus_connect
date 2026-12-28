@@ -1,1 +1,1 @@
-register_number,name,class_code,year
+register_number,name,class_code,year,phone,parent_name,parent_phone,address

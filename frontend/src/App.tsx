@@ -1859,7 +1859,7 @@ function StudentProfilePage({ user }: { user: User }) {
           <div>
             <h2 style={{ margin: 0 }}>My Class Timetable</h2>
             <p className="muted" style={{ fontSize: 13, margin: '4px 0 0' }}>
-              Compiled automatically from the published faculty timetable for section <b>{sectionCode}</b>.
+              Compiled from the published timetable for section <b>{sectionCode}</b>.
             </p>
           </div>
           {sectionCode !== '—' && <span className="badge badge-accent">{sectionCode}</span>}
@@ -1867,7 +1867,7 @@ function StudentProfilePage({ user }: { user: User }) {
 
         {!timetable || timetable.entry_count === 0 ? (
           <p className="muted" style={{ margin: 0 }}>
-            No published class timetable entries are available for section {sectionCode} yet. Once an administrator publishes the faculty timetable PDF, your class periods will appear here automatically.
+            No published class timetable entries are available for section {sectionCode} yet.
           </p>
         ) : (
           <div className="timetable-grid-wrap">
@@ -3336,7 +3336,7 @@ function HodYearInChargesPage() {
           {/* SECTION 3: ROLE REASSIGNMENT HISTORY (VISIBLE ONLY TO HOD) */}
           <div style={{ marginTop: 36 }}>
             <div style={{ marginBottom: 12 }}>
-              <p className="eyebrow">AUDIT TRAIL (EXCLUSIVE TO HOD)</p>
+              <p className="eyebrow">AUDIT TRAIL</p>
               <h2 style={{ margin: 0 }}>Role Reassignment History</h2>
               <p className="muted" style={{ fontSize: 13, margin: '2px 0 0' }}>
                 Chronological log of role transitions between faculty members. Visible only to department leadership; never visible to students or faculty.
@@ -3707,7 +3707,7 @@ function ClassCoordinatorDetailsPage() {
           {/* CLASS COORDINATOR REASSIGNMENT HISTORY (HOD & ADMIN) */}
           <div style={{ marginTop: 36 }}>
             <div style={{ marginBottom: 12 }}>
-              <p className="eyebrow">AUDIT TRAIL (HOD &amp; ADMIN)</p>
+              <p className="eyebrow">AUDIT TRAIL</p>
               <h2 style={{ margin: 0 }}>Class Coordinator Change History</h2>
               <p className="muted" style={{ fontSize: 13, margin: '2px 0 0' }}>
                 Tracks every class coordinator assignment, change, and removal per section.

@@ -1379,4 +1379,370 @@ describe('Campus Connect API & Supabase Data Layer', () => {
     expect(fromSpy).not.toHaveBeenCalledWith('student_timetable_view');
     expect(fromSpy).not.toHaveBeenCalledWith('availability_updates');
   });
+
+  it('greets by name on hi, returns procedure + form details, and enforces role-specific RAG context in /chat', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'stu-rag-1' } } as never },
+      error: null,
+    });
+
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'stu-rag-1', email: '99240040112@kare.ac.in', role: 'student', display_name: 'Aarav Sharma', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [{ id: 'sp-1', class_code: '24S01', section: '24S01', year: 3, register_number: '99240040112' }],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'class_coordinators') {
+        return {
+          select: () => ({
+            limit: async () => ({
+              data: [
+                {
+                  id: 'cc-1',
+                  class_code: '24S01',
+                  faculty: {
+                    id: 'fac-cc-1',
+                    full_name: 'Dr. Kavitha',
+                    designation: 'Associate Professor',
+                    cabin: 'A-105',
+                    phone: '9876543210',
+                    email: 'kavitha@kare.ac.in',
+                    faculty_alias: 'faculty5',
+                    is_active: true,
+                  },
+                },
+              ],
+              error: null,
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'procedures') {
+        return {
+          select: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [
+                  {
+                    id: 'proc-bon-1',
+                    title: 'Bonafide Certificate',
+                    category: 'Certificates',
+                    description: 'Issue official bonafide letter for students.',
+                    steps: ['Fill bonafide form', 'Get coordinator signature', 'Submit at CSE office'],
+                    required_documents: ['College ID Card', 'Fee Receipt'],
+                    responsible_faculty: { id: 'fac-cc-1', full_name: 'Dr. Kavitha', designation: 'Associate Professor', cabin: 'A-105', email: 'kavitha@kare.ac.in' },
+                  },
+                  {
+                    id: 'proc-ncgpa-1',
+                    title: 'Non cgpa',
+                    category: 'Certificate',
+                    description: 'for the year 2024 and 2023 batch they should complete the 7 certificate in each group 2 and group 3 for further details contact the respective groups incharge',
+                    steps: ['Complete 7 certificates'],
+                    required_documents: ['Verified Certificate in a pdf of all 7'],
+                    responsible_faculty: { id: 'fac-23', full_name: 'Faculty 23', designation: 'Faculty', cabin: '85A10', email: 'faculty23@kare.ac.in' },
+                  },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'documents') {
+        return {
+          select: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [
+                  {
+                    id: 'doc-bon-1',
+                    title: 'Bonafide Application Form',
+                    category: 'Student Forms',
+                    description: 'Printable PDF template for bonafide certificate requests.',
+                    storage_path: 'forms/bonafide.pdf',
+                    original_filename: 'bonafide_form.pdf',
+                    mime_type: 'application/pdf',
+                  },
+                  {
+                    id: 'doc-od-1',
+                    title: 'On-Duty Permission Form',
+                    category: 'Student Forms',
+                    description: 'OD permission template.',
+                    storage_path: 'forms/od_form.pdf',
+                    original_filename: 'od_form.pdf',
+                    mime_type: 'application/pdf',
+                  },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'responsibilities') {
+        return {
+          select: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [
+                  {
+                    id: 'resp-2024',
+                    name: '2024 Batch Coordinator',
+                    role_name: '2024 Batch Coordinator',
+                    description: 'Coordinates academic operations for 2024 Batch CSE.',
+                    year_scope: 2024,
+                    assignments: [{ effective_to: null, faculty: { id: 'fac-18', full_name: 'Faculty 18', cabin: '85A2', email: 'faculty18@kare.ac.in', is_active: true } }],
+                  },
+                  {
+                    id: 'resp-ncgpa',
+                    name: 'Non-CGPA Overall incharge',
+                    role_name: 'Non-CGPA Overall incharge',
+                    description: 'Department academic in-charge for Non-CGPA Overall incharge',
+                    year_scope: null,
+                    assignments: [{ effective_to: null, faculty: { id: 'fac-20', full_name: 'Faculty 20', cabin: '85A6', email: 'faculty20@kare.ac.in', is_active: true } }],
+                  },
+                  {
+                    id: 'resp-ee',
+                    name: 'EE Credit incharge',
+                    role_name: 'EE Credit incharge',
+                    description: 'Department academic in-charge for EE Credit incharge',
+                    year_scope: null,
+                    assignments: [{ effective_to: null, faculty: { id: 'fac-4', full_name: 'Faculty 4', cabin: null, email: 'faculty4@kare.ac.in', is_active: true } }],
+                  },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [
+                  { id: 'fac-hod', faculty_id: 'FAC_2', full_name: 'Dr. Suresh', designation: 'Head of Department', cabin: 'HOD-Room', faculty_alias: 'faculty2' },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'availability_updates') {
+        return {
+          select: () => ({
+            in: () => ({
+              in: () => ({
+                gt: () => ({
+                  order: async () => ({
+                    data: [{ faculty_id: 'fac-hod', status: 'In cabin', note: 'Available till 4 PM' }],
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({
+          eq: () => ({ limit: async () => ({ data: [], error: null }) }),
+          limit: async () => ({ data: [], error: null }),
+        }),
+      } as never;
+    });
+
+    const greetRes = await api.post<{ answer: string; sources: unknown[] }>('/chat', { question: 'hi' });
+    expect(greetRes.answer).toContain('Hi Aarav Sharma! How can I help you today?');
+    expect(greetRes.sources).toEqual([]);
+
+    const procFormRes = await api.post<{ answer: string; sources: Array<Record<string, unknown>> }>('/chat', {
+      question: 'Bonafide procedure and form details',
+    });
+    expect(procFormRes.answer).toContain('Official Procedure "Bonafide Certificate"');
+    expect(procFormRes.answer).toContain('1. Fill bonafide form');
+    expect(procFormRes.answer).toContain('College ID Card, Fee Receipt');
+    expect(procFormRes.answer).toContain('Form / Document "Bonafide Application Form"');
+    expect(procFormRes.answer).toContain('bonafide_form.pdf');
+    expect(procFormRes.sources.some((s) => s.type === 'procedure' && s.raw_title === 'Bonafide Certificate')).toBe(true);
+    expect(procFormRes.sources.some((s) => s.type === 'document' && s.storage_path === 'forms/bonafide.pdf')).toBe(true);
+
+    const coordOnlyRes = await api.post<{ answer: string; sources: Array<Record<string, unknown>> }>('/chat', {
+      question: 'Who is my class coordinator?',
+    });
+    expect(coordOnlyRes.answer).toContain('Your Class (24S01');
+    expect(coordOnlyRes.answer).toContain('Dr. Kavitha');
+    expect(coordOnlyRes.answer).not.toContain('Non cgpa');
+    expect(coordOnlyRes.answer).not.toContain('2024 Batch Coordinator');
+    expect(coordOnlyRes.answer).not.toContain('Non-CGPA Overall incharge');
+    expect(coordOnlyRes.answer).not.toContain('EE Credit incharge');
+    expect(coordOnlyRes.sources).toHaveLength(1);
+
+    const procOnlyRes = await api.post<{ answer: string }>('/chat', { question: 'Bonafide procedure details' });
+    expect(procOnlyRes.answer).toContain('Bonafide Certificate');
+    expect(procOnlyRes.answer).not.toContain('Non cgpa');
+    expect(procOnlyRes.answer).not.toContain('Bonafide Application Form');
+
+    const formOnlyRes = await api.post<{ answer: string }>('/chat', { question: 'Bonafide form details' });
+    expect(formOnlyRes.answer).toContain('Bonafide Application Form');
+    expect(formOnlyRes.answer).not.toContain('On-Duty Permission Form');
+    expect(formOnlyRes.answer).not.toContain('Official Procedure "Bonafide Certificate"');
+
+    const inchargeOnlyRes = await api.post<{ answer: string }>('/chat', { question: 'Who is Non-CGPA Overall incharge?' });
+    expect(inchargeOnlyRes.answer).toContain('Non-CGPA Overall incharge');
+    expect(inchargeOnlyRes.answer).toContain('Faculty 20');
+    expect(inchargeOnlyRes.answer).not.toContain('Official Procedure "Non cgpa"');
+    expect(inchargeOnlyRes.answer).not.toContain('EE Credit incharge');
+    expect(inchargeOnlyRes.answer).not.toContain('2024 Batch Coordinator');
+
+    const allFormsRes = await api.post<{ answer: string }>('/chat', { question: 'What forms are available?' });
+    expect(allFormsRes.answer).toContain('Bonafide Application Form');
+    expect(allFormsRes.answer).toContain('On-Duty Permission Form');
+
+    const coordRes = await api.post<{ answer: string }>('/chat', { question: 'Who is my class coordinator and HOD status?' });
+    expect(coordRes.answer).toContain('Your Class (24S01');
+    expect(coordRes.answer).toContain('Dr. Kavitha');
+    expect(coordRes.answer).toContain('Available in cabin (Available till 4 PM)');
+    expect(coordRes.answer).not.toContain('HOD-Room');
+  });
+
+  it('isolates faculty1 from faculty10/11, omits subjects, ignores prior history on cabin of faculty3, and filters faculty my free period of day2', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'stu-fac-isolation' } } as never },
+      error: null,
+    });
+
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'stu-fac-isolation', email: '99240040112@kare.ac.in', role: 'student', display_name: 'Student One', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [
+                  { id: 'f-1', faculty_id: 'FAC_1', full_name: 'Faculty 1', designation: 'Faculty', cabin: '83A1', email: 'faculty1@kare.ac.in', faculty_alias: 'faculty1' },
+                  { id: 'f-10', faculty_id: 'FAC_10', full_name: 'Faculty 10', designation: 'Faculty', cabin: '83A2', email: 'faculty10@kare.ac.in', faculty_alias: 'faculty10' },
+                  { id: 'f-11', faculty_id: 'FAC_11', full_name: 'Faculty 11', designation: 'Faculty', cabin: '83A6', email: 'faculty11@kare.ac.in', faculty_alias: 'faculty11' },
+                  { id: 'f-3', faculty_id: 'FAC_3', full_name: 'Faculty 3', designation: 'Faculty', cabin: null, email: 'faculty3@kare.ac.in', faculty_alias: 'faculty3' },
+                  { id: 'f-2', faculty_id: 'FAC_2', full_name: 'Head of Department', designation: 'Head of Department', cabin: 'HOD-Room', faculty_alias: 'faculty2' },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_timetable_view') {
+        return {
+          select: () => ({
+            in: async () => ({
+              data: [
+                { faculty_id: 'f-1', day_of_week: 1, period_number: 1, course_label: '2-CSE-DS' },
+                { faculty_id: 'f-1', day_of_week: 2, period_number: 2, course_label: '3-SHIP-DAA' },
+              ],
+              error: null,
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'availability_updates') {
+        return {
+          select: () => ({
+            in: () => ({
+              order: async () => ({
+                data: [{ faculty_id: 'f-1', day_of_week: 1, period_number: 2, status: 'open', note: '' }],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({
+          eq: () => ({ limit: async () => ({ data: [], error: null }) }),
+          limit: async () => ({ data: [], error: null }),
+        }),
+      } as never;
+    });
+
+    const f1Free = await api.post<{ answer: string }>('/chat', { question: 'free preiod of faculty1' });
+    expect(f1Free.answer).toContain('Faculty Faculty 1:');
+    expect(f1Free.answer).toContain('Free Periods:');
+    expect(f1Free.answer).toContain('Day1: P2 (Open)');
+    expect(f1Free.answer).not.toContain('Faculty 10');
+    expect(f1Free.answer).not.toContain('Faculty 11');
+    expect(f1Free.answer).not.toContain('Teaches:');
+    expect(f1Free.answer).not.toContain('2-CSE-DS');
+
+    const f3Cabin = await api.post<{ answer: string }>('/chat', { question: 'cabin of faculty3' });
+    expect(f3Cabin.answer).toContain('Faculty Faculty 3:');
+    expect(f3Cabin.answer).toContain('Cabin: Not recorded');
+    expect(f3Cabin.answer).not.toContain('Faculty 1');
+    expect(f3Cabin.answer).not.toContain('Head of Department');
+    expect(f3Cabin.answer).not.toContain('Teaches:');
+
+    // Faculty callers are rejected on /chat (Campus Assistant is student-only)
+    vi.restoreAllMocks();
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'fac-user-1' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'fac-user-1', email: 'faculty1@kare.ac.in', role: 'faculty', display_name: 'Faculty 1', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({
+          eq: () => ({ limit: async () => ({ data: [], error: null }) }),
+          limit: async () => ({ data: [], error: null }),
+        }),
+      } as never;
+    });
+
+    await expect(api.post('/chat', { question: 'hi' })).rejects.toMatchObject({
+      status: 403,
+      message: 'Campus Assistant is available for student accounts only.',
+    });
+  });
 });

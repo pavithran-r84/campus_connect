@@ -335,7 +335,7 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
           ))}
         </nav>
         <div className="sidebar-bottom">
-          {(user.role === 'student' || user.role === 'faculty') && (
+          {user.role === 'student' && (
             <div className="sidebar-help">
               <span className="help-symbol">?</span>
               <span><b>Need assistance?</b><small>Ask Campus Assistant</small></span>
@@ -522,14 +522,18 @@ function PageHeading({ eyebrow, title, description, action }: { eyebrow: string;
 }
 
 // --------------------------------------------------------------------
-// FLOATING CAMPUS ASSISTANT CHATBOT (Overview Page Only: Student & Faculty)
+// FLOATING CAMPUS ASSISTANT CHATBOT (Overview Page Only: Student Login)
 // --------------------------------------------------------------------
 function CampusAssistantWidget({
+  user,
   open,
   onOpenChange,
+  onOpenProcedure,
 }: {
+  user?: User;
   open: boolean;
   onOpenChange: (next: boolean) => void;
+  onOpenProcedure?: (proc: RecordItem) => void;
 }) {
   type ChatMessage = {
     id: string;
@@ -539,10 +543,12 @@ function CampusAssistantWidget({
     error?: boolean;
   };
 
+  const displayName = (user?.display_name || '').trim();
+  const greetingPrefix = displayName ? `Hi ${displayName}! ` : 'Hi! ';
   const welcomeMessage: ChatMessage = {
     id: 'welcome',
     role: 'assistant',
-    text: 'Hi! Ask me about CSE faculty cabins, batch coordinators, official procedures, or documents. Answers use verified department records.',
+    text: `${greetingPrefix}How can I help you today? Ask me about CSE procedures, downloadable forms, faculty cabins, availability, or your class & batch coordinators.`,
   };
 
   const [question, setQuestion] = useState('');
@@ -571,7 +577,9 @@ function CampusAssistantWidget({
     setChatBusy(true);
 
     try {
-      const res = await api.post<Record<string, unknown>>('/chat', { question: trimmed });
+      const res = await api.post<Record<string, unknown>>('/chat', {
+        question: trimmed,
+      });
       const answerText = typeof res.answer === 'string' ? res.answer : 'No direct answer available.';
       const msgSources = recordsFrom(res.sources);
       setMessages((prev) => [
@@ -669,7 +677,53 @@ function CampusAssistantWidget({
               {m.sources && m.sources.length > 0 && (
                 <div className="assistant-sources">
                   <b>Sources consulted:</b>
-                  {m.sources.map((s, idx) => <span key={idx}>• {String(s.title)}</span>)}
+                  {m.sources.map((s, idx) => (
+                    <div key={idx} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                      <span>• {String(s.title)}</span>
+                      {s.type === 'procedure' && onOpenProcedure && (
+                        <button
+                          type="button"
+                          className="text-button"
+                          style={{ fontSize: 11, padding: 0 }}
+                          onClick={() => onOpenProcedure({ ...s, title: s.raw_title || s.title })}
+                        >
+                          View Details →
+                        </button>
+                      )}
+                      {s.type === 'document' && s.storage_path ? (
+                        <>
+                          <button
+                            type="button"
+                            className="text-button"
+                            style={{ fontSize: 11, padding: 0 }}
+                            onClick={() =>
+                              void api.openDocument(
+                                String(s.storage_path),
+                                String(s.original_filename || s.title || 'document.pdf'),
+                                typeof s.mime_type === 'string' ? s.mime_type : undefined,
+                              )
+                            }
+                          >
+                            View ↗
+                          </button>
+                          <button
+                            type="button"
+                            className="text-button"
+                            style={{ fontSize: 11, padding: 0 }}
+                            onClick={() =>
+                              void api.downloadDocument(
+                                String(s.storage_path),
+                                String(s.original_filename || s.title || 'document.pdf'),
+                                typeof s.mime_type === 'string' ? s.mime_type : undefined,
+                              )
+                            }
+                          >
+                            Download ↓
+                          </button>
+                        </>
+                      ) : null}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -679,9 +733,9 @@ function CampusAssistantWidget({
         {messages.length === 1 && !chatBusy && (
           <div className="chat-quick-prompts">
             {[
-              'Who is the 2024 batch coordinator?',
-              'Where can I submit a leave letter?',
-              'List faculty cabin locations',
+              'Who is my class coordinator?',
+              'Bonafide procedure details',
+              'What forms are available?',
             ].map((sample) => (
               <button
                 key={sample}
@@ -750,7 +804,7 @@ function OverviewPage({ user }: { user: User }) {
   const searchSeqRef = useRef(0);
   const debounceTimerRef = useRef<number | null>(null);
 
-  const [chatOpen, setChatOpen] = useState(() => searchParams.get('assistant') === '1');
+  const [chatOpen, setChatOpen] = useState(() => user.role === 'student' && searchParams.get('assistant') === '1');
   const [counts, setCounts] = useState<{
     active_faculty: number;
     active_students: number;
@@ -893,10 +947,10 @@ function OverviewPage({ user }: { user: User }) {
   };
 
   useEffect(() => {
-    if (searchParams.get('assistant') === '1') {
+    if (user.role === 'student' && searchParams.get('assistant') === '1') {
       setChatOpen(true);
     }
-  }, [searchParams]);
+  }, [searchParams, user.role]);
 
   const handleChatToggle = (next: boolean) => {
     setChatOpen(next);
@@ -1118,7 +1172,7 @@ function OverviewPage({ user }: { user: User }) {
               <p className="eyebrow">CAMPUS CONNECT · CSE</p>
               <h2>Department information.<br /><em>All in one place.</em></h2>
               <p>Explore verified faculty profiles, departmental procedures, documents, and real-time availability.</p>
-              {(user.role === 'student' || user.role === 'faculty') && (
+              {user.role === 'student' && (
                 <button
                   type="button"
                   className="button button-light"
@@ -1200,8 +1254,13 @@ function OverviewPage({ user }: { user: User }) {
         </>
       )}
 
-      {(user.role === 'student' || user.role === 'faculty') && (
-        <CampusAssistantWidget open={chatOpen} onOpenChange={handleChatToggle} />
+      {user.role === 'student' && (
+        <CampusAssistantWidget
+          user={user}
+          open={chatOpen}
+          onOpenChange={handleChatToggle}
+          onOpenProcedure={(proc) => setSelectedProcedure(proc)}
+        />
       )}
 
       <FacultyPublicProfileModal

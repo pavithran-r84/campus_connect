@@ -238,6 +238,597 @@ async function enrichFacultyWithFreePeriods(
   return result;
 }
 
+const RAG_STOPWORDS = new Set([
+  'a', 'an', 'and', 'are', 'about', 'can', 'could', 'do', 'does', 'dr',
+  'find', 'for', 'from', 'get', 'give', 'have', 'how', 'i', 'in', 'info', 'information',
+  'is', 'it', 'me', 'mr', 'mrs', 'ms', 'my', 'need', 'of', 'on', 'or', 'please', 'prof',
+  'regarding', 'that', 'the', 'their', 'there', 'these', 'this', 'those', 'to', 'what',
+  'when', 'where', 'which', 'who', 'whom', 'will', 'with', 'would', 'you', 'your',
+]);
+
+const RAG_GENERIC_INTENT_WORDS = new Set([
+  'all', 'apply', 'available', 'availability', 'batch', 'cabin', 'cabins', 'charge',
+  'class', 'classes', 'contact', 'contacts', 'coordinator', 'coordinators', 'course',
+  'courses', 'day1', 'day2', 'day3', 'day4', 'day5', 'detail', 'details', 'doc', 'docs',
+  'document', 'documents', 'download', 'faculty', 'file', 'files', 'form', 'forms',
+  'free', 'friday', 'hod', 'incharge', 'incharges', 'list', 'meet', 'monday', 'office',
+  'period', 'periods', 'preiod', 'preiods', 'pdf', 'procedure', 'procedures', 'process',
+  'professor', 'responsibility', 'responsibilities', 'room', 'schedule', 'show', 'staff',
+  'status', 'step', 'steps', 'subject', 'subjects', 'teacher', 'teachers', 'teaches',
+  'template', 'thursday', 'timetable', 'tuesday', 'wednesday', 'workflow', 'advisor',
+]);
+
+const RAG_ENTITY_SYNONYMS: Record<string, string[]> = {
+  bonafide: ['bonafide', 'certificate'],
+  od: ['od', 'duty', 'permission'],
+  leave: ['leave', 'permission', 'absence'],
+  advisor: ['coordinator'],
+};
+
+function escapeRagRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeRagHaystack(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function hasRagWord(hayNorm: string, tok: string): boolean {
+  if (!hayNorm || !tok) return false;
+  return new RegExp(`(?:^| )${escapeRagRegex(tok)}(?: |$)`, 'i').test(hayNorm);
+}
+
+function normalizeRagTypos(raw: string): string {
+  return raw
+    .replace(/\bpreiods?\b/gi, 'period')
+    .replace(/\bavial?ab(?:le|ility)\b/gi, 'availability')
+    .replace(/\btimetabel\b/gi, 'timetable');
+}
+
+function resolveRequestedDay(rawLower: string): { day_of_week: number; name: string } | null {
+  if (/\bday\s*1\b|\bmonday\b|\bmon\b/i.test(rawLower)) return { day_of_week: 1, name: 'Day1' };
+  if (/\bday\s*2\b|\btuesday\b|\btue\b/i.test(rawLower)) return { day_of_week: 2, name: 'Day2' };
+  if (/\bday\s*3\b|\bwednesday\b|\bwed\b/i.test(rawLower)) return { day_of_week: 3, name: 'Day3' };
+  if (/\bday\s*4\b|\bthursday\b|\bthu\b/i.test(rawLower)) return { day_of_week: 4, name: 'Day4' };
+  if (/\bday\s*5\b|\bfriday\b|\bfri\b/i.test(rawLower)) return { day_of_week: 5, name: 'Day5' };
+  return null;
+}
+
+function formatFreePeriodsGrouped(
+  slots: ReturnType<typeof buildFreePeriods>,
+  requestedDay: { day_of_week: number; name: string } | null,
+): string {
+  const filtered = requestedDay
+    ? slots.filter((s) => s.day_of_week === requestedDay.day_of_week || s.day === requestedDay.name)
+    : slots;
+  if (filtered.length === 0) {
+    return requestedDay ? `No free periods on ${requestedDay.name}.` : 'No free timetable periods recorded.';
+  }
+
+  if (requestedDay) {
+    return `${requestedDay.name}: ${filtered
+      .map((s) => `P${s.period} (${s.time} · ${s.status}${s.note ? ` — "${s.note}"` : ''})`)
+      .join(', ')}`;
+  }
+
+  const byDay = new Map<string, ReturnType<typeof buildFreePeriods>>();
+  filtered.forEach((s) => {
+    const label = s.day || getDayName(s.day_of_week) || 'Day';
+    if (!byDay.has(label)) byDay.set(label, []);
+    byDay.get(label)!.push(s);
+  });
+
+  return Array.from(byDay.entries())
+    .map(([dayLabel, daySlots]) => {
+      const compact = daySlots
+        .map((s) => (s.status === 'Not reported' ? `P${s.period}` : `P${s.period} (${s.status})`))
+        .join(', ');
+      return `${dayLabel}: ${compact}`;
+    })
+    .join(' | ');
+}
+
+function hasRagToken(hayNorm: string, tok: string): boolean {
+  if (!hayNorm || !tok) return false;
+  if (tok.length <= 3 || /\d/.test(tok)) return hasRagWord(hayNorm, tok);
+  return hayNorm.includes(tok);
+}
+
+async function safeRagRows<R = RecordItem>(fetcher: () => PromiseLike<{ data?: unknown[] | null }>): Promise<R[]> {
+  try {
+    const res = await fetcher();
+    return (Array.isArray(res?.data) ? res.data : []) as R[];
+  } catch {
+    return [];
+  }
+}
+
+function tokenizeRagEntities(raw: string): {
+  entityTokens: string[];
+  expandedEntityTokens: string[];
+  entityPhrase: string;
+} {
+  const words = normalizeRagHaystack(raw)
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !RAG_STOPWORDS.has(w) && !RAG_GENERIC_INTENT_WORDS.has(w));
+  const entityTokens = Array.from(new Set(words));
+  const expanded = new Set<string>(entityTokens);
+  entityTokens.forEach((tok) => {
+    const syns = RAG_ENTITY_SYNONYMS[tok];
+    if (syns) syns.forEach((s) => expanded.add(s));
+    if (/^\d{2}$/.test(tok)) expanded.add(`20${tok}`);
+    if (/^20\d{2}$/.test(tok)) expanded.add(tok.slice(2));
+  });
+  return {
+    entityTokens,
+    expandedEntityTokens: Array.from(expanded),
+    entityPhrase: entityTokens.join(' '),
+  };
+}
+
+function scoreRagFields(
+  primaryText: string,
+  secondaryText: string,
+  entityTokens: string[],
+  expandedEntityTokens: string[],
+  entityPhrase: string,
+): number {
+  if (entityTokens.length === 0) return 0;
+  const pNorm = normalizeRagHaystack(primaryText);
+  const sNorm = normalizeRagHaystack(secondaryText);
+  if (!pNorm && !sNorm) return 0;
+
+  let score = 0;
+  let primaryHits = 0;
+  let secondaryHits = 0;
+
+  if (entityPhrase.length >= 3 && pNorm.includes(entityPhrase)) {
+    score += 40;
+  } else if (entityPhrase.length >= 4 && sNorm.includes(entityPhrase)) {
+    score += 14;
+  }
+
+  for (const tok of entityTokens) {
+    if (hasRagToken(pNorm, tok)) {
+      primaryHits += 1;
+      score += 12 + (hasRagWord(pNorm, tok) ? 4 : 0);
+    } else if (hasRagToken(sNorm, tok)) {
+      secondaryHits += 1;
+      score += 3 + (hasRagWord(sNorm, tok) ? 1 : 0);
+    }
+  }
+
+  for (const syn of expandedEntityTokens) {
+    if (entityTokens.includes(syn)) continue;
+    if (hasRagToken(pNorm, syn)) score += 6;
+    else if (hasRagToken(sNorm, syn)) score += 2;
+  }
+
+  if (entityTokens.length > 0 && primaryHits === entityTokens.length) {
+    score += 20;
+  }
+
+  if (primaryHits === 0 && secondaryHits === 0 && score === 0) return 0;
+  return score;
+}
+
+function filterScoredSection<T extends { score: number }>(items: T[], maxItems: number, listMode: boolean): T[] {
+  const sorted = [...items].sort((a, b) => b.score - a.score);
+  if (listMode) return sorted.slice(0, maxItems);
+  const positive = sorted.filter((i) => i.score >= 6);
+  if (positive.length === 0) return [];
+  const topScore = positive[0].score;
+  const cutoff = topScore >= 20 ? Math.max(6, topScore * 0.55) : 6;
+  return positive.filter((i) => i.score >= cutoff).slice(0, maxItems);
+}
+
+async function runPureRagChat({
+  question,
+  user,
+}: {
+  question: string;
+  user: User;
+}): Promise<{ answer: string; sources: RecordItem[] }> {
+  const userName = (user.display_name || '').trim() || 'there';
+  const normalizedQuestion = normalizeRagTypos(question);
+  const cleanPunct = normalizeRagHaystack(normalizedQuestion);
+
+  const greetingRegex = /^(hi+|hello+|helo+|hey+|hola|namaste|good (morning|afternoon|evening|night)|how are you|whats up|what s up|hi there|hello there|hey there)$/;
+  if (greetingRegex.test(cleanPunct)) {
+    const roleHints = [
+      '• Official procedures (with step-by-step instructions & required documents)',
+      '• Department forms & downloadable documents',
+      '• Faculty cabins, contacts & free-period availability',
+      '• Your class coordinator, batch coordinators & HOD cabin status',
+    ];
+    return {
+      answer: `Hi ${userName}! How can I help you today?\n\nYou can ask me about:\n${roleHints.join('\n')}`,
+      sources: [],
+    };
+  }
+
+  if (/^(thanks|thank you|thank u|thx|ty|ok thanks|cool thanks)$/.test(cleanPunct)) {
+    return {
+      answer: `You're welcome, ${userName}! Let me know if you need details on any procedure, form, or faculty contact.`,
+      sources: [],
+    };
+  }
+
+  // Evaluate each chat message strictly independently (never mix with previous chat history)
+  const { entityTokens, expandedEntityTokens, entityPhrase } = tokenizeRagEntities(normalizedQuestion);
+  const phraseLower = normalizedQuestion.toLowerCase().trim();
+  const qLower = phraseLower;
+  const requestedDay = resolveRequestedDay(qLower);
+
+  const wantsClassCoordinator = /\b(my\s+class\s+coordinator|class\s+coordinator|my\s+advisor|class\s+advisor)\b/i.test(qLower);
+  const wantsHodStatus = /\b(hod|head of department)\b/i.test(qLower);
+  const wantsProcedures = /\b(procedure|procedures|process|step|steps|apply|workflow)\b/i.test(qLower);
+  const wantsForms = /\b(form|forms|document|documents|doc|docs|pdf|template|download)\b/i.test(qLower);
+  const wantsInCharges =
+    /\b(incharge|incharges|in-charge|in charge|batch coordinator|batch coordinators|coordinator|coordinators|responsibility|responsibilities)\b/i.test(qLower) &&
+    !wantsClassCoordinator;
+  const wantsFaculty = /\b(faculty|teacher|teachers|professor|cabin|cabins|email|phone|contact|hod|head of department)\b/i.test(qLower);
+  const wantsAvailability = /\b(free|available|availability|when|meet|slot|schedule|period|periods|today|in cabin)\b/i.test(qLower);
+  const wantsMyContext = /\b(my|mine|me)\b/i.test(phraseLower);
+  const wantsListAll =
+    /\b(all|list|what\s+are|what\s+forms|what\s+documents|what\s+procedures|what\s+coordinators|show\s+all|available)\b/i.test(phraseLower) &&
+    entityTokens.length === 0;
+
+  const hasExplicitCategory =
+    wantsClassCoordinator || wantsHodStatus || wantsProcedures || wantsForms || wantsInCharges || wantsFaculty;
+
+  const includeProcedures = wantsProcedures || (!hasExplicitCategory && entityTokens.length > 0);
+  const includeForms = wantsForms || (!hasExplicitCategory && entityTokens.length > 0);
+  const includeInCharges = wantsInCharges || (!hasExplicitCategory && entityTokens.length > 0);
+  const includeFaculty =
+    wantsHodStatus ||
+    (wantsFaculty && !wantsInCharges) ||
+    (!hasExplicitCategory && entityTokens.length > 0) ||
+    (wantsAvailability && !wantsInCharges && !wantsProcedures && !wantsForms);
+
+  const [facultyRows, procedureRows, documentRows, respRows, coordRows] = await Promise.all([
+    safeRagRows<RecordItem>(() =>
+      supabase
+        .from('faculty_profiles')
+        .select('id, user_id, faculty_id, full_name, designation, cabin, office_hours, email, phone, faculty_alias')
+        .eq('is_active', true)
+        .limit(200),
+    ),
+    includeProcedures
+      ? safeRagRows<RecordItem>(() =>
+          supabase
+            .from('procedures')
+            .select(`
+              id, title, category, description, steps, required_documents,
+              responsible_faculty:faculty_profiles(id, full_name, designation, cabin, email)
+            `)
+            .eq('is_active', true)
+            .limit(200),
+        )
+      : Promise.resolve([]),
+    includeForms
+      ? safeRagRows<RecordItem>(() =>
+          supabase
+            .from('documents')
+            .select('id, title, category, description, storage_path, original_filename, mime_type')
+            .eq('is_active', true)
+            .limit(200),
+        )
+      : Promise.resolve([]),
+    includeInCharges
+      ? safeRagRows<RecordItem>(() =>
+          supabase
+            .from('responsibilities')
+            .select(`
+              id, name, role_name, description, year_scope, is_custom_role,
+              assignments:faculty_responsibilities(
+                effective_to,
+                faculty:faculty_profiles(id, faculty_id, full_name, designation, cabin, email, phone, faculty_alias, is_active)
+              )
+            `)
+            .eq('is_active', true)
+            .limit(200),
+        )
+      : Promise.resolve([]),
+    safeRagRows<RecordItem>(() =>
+      supabase
+        .from('class_coordinators')
+        .select(`
+          id, class_code,
+          faculty:faculty_profiles(id, faculty_id, faculty_alias, full_name, designation, cabin, email, phone, office_hours, is_active)
+        `)
+        .limit(200),
+    ),
+  ]);
+
+  const blocks: string[] = [];
+  const sources: RecordItem[] = [];
+  const seenSources = new Set<string>();
+  const addSource = (key: string, src: RecordItem) => {
+    if (seenSources.has(key)) return;
+    seenSources.add(key);
+    sources.push(src);
+  };
+
+  // Student personal class & coordinator context
+  if (wantsClassCoordinator || (wantsMyContext && /\b(class|batch)\b/i.test(phraseLower))) {
+    const stuRows = await safeRagRows<RecordItem>(() =>
+      supabase
+        .from('student_profiles')
+        .select('id, class_code, section, year, register_number')
+        .eq('user_id', user.id)
+        .limit(1),
+    );
+    const stu = stuRows[0];
+    const stuClass = String(stu?.class_code || stu?.section || '').trim();
+    if (stuClass) {
+      const batchInfo = resolveStudentBatchInfo(stuClass, typeof stu?.year === 'number' ? stu.year : null);
+      const matchCoord = coordRows.find(
+        (c) => String(c.class_code || '').trim().toLowerCase() === stuClass.toLowerCase(),
+      );
+      const coordFac = (Array.isArray(matchCoord?.faculty) ? matchCoord?.faculty[0] : matchCoord?.faculty) as RecordItem | undefined;
+      if (coordFac && coordFac.is_active !== false) {
+        const isHod = isHodFaculty(coordFac);
+        blocks.push(
+          isHod
+            ? `Your Class (${stuClass}${batchInfo.batch ? ` · ${batchInfo.batch} Batch · ${batchInfo.year_label}` : ''}) Coordinator: Head of Department (Department Office)`
+            : `Your Class (${stuClass}${batchInfo.batch ? ` · ${batchInfo.batch} Batch · ${batchInfo.year_label}` : ''}) Coordinator: ${String(coordFac.full_name)} · ${String(coordFac.designation || 'Faculty')}, Cabin: ${String(coordFac.cabin || 'Not recorded')}${coordFac.phone ? `, Phone: ${String(coordFac.phone)}` : ''}${coordFac.email ? `, Email: ${String(coordFac.email)}` : ''}`,
+        );
+        addSource(`coord-${stuClass}`, {
+          type: 'faculty',
+          id: coordFac.id,
+          title: `Class Coordinator (${stuClass}): ${String(coordFac.full_name)}`,
+        });
+      } else {
+        blocks.push(
+          `Your Class Profile: ${stuClass}${batchInfo.batch ? ` (${batchInfo.batch} Batch · ${batchInfo.year_label})` : ''}. No individual Class Coordinator assigned yet.`,
+        );
+      }
+    }
+
+    // Pure student class coordinator lookup: return only their coordinator if no other topic was asked
+    const nonCoordTokens = entityTokens.filter((t) => t !== stuClass.toLowerCase());
+    if (wantsClassCoordinator && !wantsHodStatus && !wantsProcedures && !wantsForms && !wantsInCharges && nonCoordTokens.length === 0 && blocks.length > 0) {
+      return {
+        answer: `Based on verified KARE CSE department records:\n\n${blocks.map((b) => `• ${b}`).join('\n\n')}`,
+        sources,
+      };
+    }
+  }
+
+  // Score Procedures (primary = title + category; secondary = description + steps + required_documents + responsible_faculty)
+  if (includeProcedures) {
+    const scoredProcs = filterScoredSection(
+      procedureRows.map((p) => {
+        const steps = Array.isArray(p.steps) ? (p.steps as string[]) : [];
+        const reqDocs = Array.isArray(p.required_documents) ? (p.required_documents as string[]) : [];
+        const rf = (Array.isArray(p.responsible_faculty) ? p.responsible_faculty[0] : p.responsible_faculty) as RecordItem | undefined;
+        const primary = `${String(p.title || '')} ${String(p.category || '')}`;
+        const secondary = `${String(p.description || '')} ${steps.join(' ')} ${reqDocs.join(' ')} ${String(rf?.full_name || '')}`;
+        const score = wantsListAll && wantsProcedures
+          ? 10
+          : scoreRagFields(primary, secondary, entityTokens, expandedEntityTokens, entityPhrase);
+        return { p, steps, reqDocs, rf, score };
+      }),
+      wantsListAll ? 6 : 3,
+      wantsListAll && wantsProcedures,
+    );
+
+    scoredProcs.forEach(({ p, steps, reqDocs, rf }) => {
+      const title = String(p.title || 'Official Procedure');
+      const lines = [
+        `Official Procedure "${title}" (${String(p.category || 'General')}): ${String(p.description || 'Verified departmental procedure.')}`,
+      ];
+      if (steps.length > 0) {
+        lines.push(`  Steps: ${steps.map((s, idx) => `${idx + 1}. ${String(s)}`).join(' ')}`);
+      }
+      if (reqDocs.length > 0) {
+        lines.push(`  Required Documents: ${reqDocs.map((d) => String(d)).join(', ')}`);
+      }
+      lines.push(
+        rf
+          ? `  Who to approach: ${String(rf.full_name)}${rf.designation ? ` (${String(rf.designation)})` : ''} · Cabin: ${String(rf.cabin || 'Not recorded')}${rf.email ? ` · ${String(rf.email)}` : ''}`
+          : '  Who to approach: Department Office',
+      );
+      blocks.push(lines.join('\n'));
+      addSource(`proc-${String(p.id || title)}`, {
+        type: 'procedure',
+        id: p.id,
+        title: `Procedure: ${title}`,
+        raw_title: title,
+        category: p.category,
+        description: p.description,
+        steps,
+        required_documents: reqDocs,
+        responsible_faculty: rf || null,
+      });
+    });
+  }
+
+  // Score Forms & Documents
+  if (includeForms) {
+    const scoredDocs = filterScoredSection(
+      documentRows.map((d) => {
+        const primary = `${String(d.title || '')} ${String(d.category || '')} ${String(d.original_filename || '')}`;
+        const secondary = `${String(d.description || '')}`;
+        const score = wantsListAll && wantsForms
+          ? 10
+          : scoreRagFields(primary, secondary, entityTokens, expandedEntityTokens, entityPhrase);
+        return { d, score };
+      }),
+      wantsListAll ? 6 : 3,
+      wantsListAll && wantsForms,
+    );
+
+    scoredDocs.forEach(({ d }) => {
+      const title = String(d.title || 'Department Document');
+      const fileLabel = d.original_filename ? ` · File: ${String(d.original_filename)}` : '';
+      blocks.push(
+        `Form / Document "${title}" (${String(d.category || 'Official Document')}): ${String(d.description || 'Verified CSE downloadable document / form.')}${fileLabel}`,
+      );
+      addSource(`doc-${String(d.id || title)}`, {
+        type: 'document',
+        id: d.id,
+        title,
+        category: d.category,
+        description: d.description,
+        storage_path: d.storage_path,
+        original_filename: d.original_filename,
+        mime_type: d.mime_type,
+      });
+    });
+  }
+
+  // Score In-Charge Roles / Batch Coordinators
+  if (includeInCharges) {
+    const scoredResps = filterScoredSection(
+      respRows.map((r) => {
+        const roleTitle = String(r.role_name || r.name || '');
+        const yearScope = r.year_scope ? String(r.year_scope) : '';
+        const activeAssigns = (Array.isArray(r.assignments) ? r.assignments : [])
+          .filter((a: RecordItem) => !a.effective_to && a.faculty && (a.faculty as RecordItem).is_active !== false)
+          .map((a: RecordItem) => a.faculty as RecordItem);
+        const assignedText = activeAssigns.map((f) => String(f.full_name || '')).join(' ');
+        const primary = `${roleTitle} ${String(r.name || '')} ${yearScope ? `${yearScope} batch` : ''} ${assignedText}`;
+        const secondary = `${String(r.description || '')}`;
+        const score = wantsListAll && wantsInCharges
+          ? 10
+          : scoreRagFields(primary, secondary, entityTokens, expandedEntityTokens, entityPhrase);
+        return { r, roleTitle, yearScope, activeAssigns, score };
+      }),
+      wantsListAll ? 6 : 3,
+      wantsListAll && wantsInCharges,
+    );
+
+    scoredResps.forEach(({ r, roleTitle, yearScope, activeAssigns }) => {
+      const assignedDetails =
+        activeAssigns.length > 0
+          ? activeAssigns
+              .map((f) =>
+                isHodFaculty(f)
+                  ? `${String(f.full_name || 'Head of Department')} (Head of Department)`
+                  : `${String(f.full_name)} (Cabin: ${String(f.cabin || 'Not recorded')}${f.phone ? `, Phone: ${String(f.phone)}` : ''}${f.email ? `, ${String(f.email)}` : ''})`,
+              )
+              .join('; ')
+          : 'Currently unassigned';
+      blocks.push(
+        `In-Charge Role "${roleTitle}"${yearScope ? ` (${yearScope} Batch)` : ''}: Assigned to ${assignedDetails}${r.description ? ` — ${String(r.description)}` : ''}`,
+      );
+      addSource(`resp-${String(r.id || roleTitle)}`, { type: 'responsibility', title: roleTitle });
+    });
+  }
+
+  // Score Faculty (respecting HOD privacy & NEVER revealing peer schedules to faculty callers or handled subjects)
+  if (includeFaculty) {
+    const scoredFac = filterScoredSection(
+      facultyRows.map((f) => {
+        const compactName = String(f.full_name || '').replace(/\s+/g, '');
+        const primary = `${String(f.full_name || '')} ${compactName} ${String(f.faculty_id || '')} ${String(f.faculty_alias || '')}${isHodFaculty(f) ? ' hod head of department' : ''}`;
+        const secondary = `${String(f.designation || '')} ${String(f.cabin || '')} ${String(f.office_hours || '')}`;
+        let score = 0;
+        if (wantsHodStatus && isHodFaculty(f) && entityTokens.length === 0) {
+          score = 40;
+        } else if (wantsListAll && wantsFaculty) {
+          score = 10;
+        } else {
+          score = scoreRagFields(primary, secondary, entityTokens, expandedEntityTokens, entityPhrase);
+          if (wantsHodStatus && isHodFaculty(f)) score += 25;
+        }
+        return { f, score };
+      }),
+      wantsListAll ? 6 : 3,
+      wantsListAll && wantsFaculty,
+    );
+
+    let freePeriodsByFac = new Map<string, ReturnType<typeof buildFreePeriods>>();
+    let hodStatusByFac = new Map<string, RecordItem>();
+    if (user?.role === 'student' && scoredFac.length > 0) {
+      const nonHodMatchedIds = scoredFac
+        .filter(({ f }) => !isHodFaculty(f))
+        .map(({ f }) => String(f.id || ''))
+        .filter(Boolean);
+      const hodMatchedIds = scoredFac
+        .filter(({ f }) => isHodFaculty(f))
+        .map(({ f }) => String(f.id || ''))
+        .filter(Boolean);
+
+      const nowIso = new Date().toISOString();
+      const [fpMap, hodRes] = await Promise.all([
+        wantsAvailability && nonHodMatchedIds.length > 0
+          ? enrichFacultyWithFreePeriods(nonHodMatchedIds, nowIso)
+          : Promise.resolve(new Map<string, ReturnType<typeof buildFreePeriods>>()),
+        hodMatchedIds.length > 0
+          ? safeRagRows<RecordItem>(() =>
+              supabase
+                .from('availability_updates')
+                .select('faculty_id, status, note, created_at, expires_at')
+                .in('faculty_id', hodMatchedIds)
+                .in('status', ['In cabin', 'Not in cabin'])
+                .gt('expires_at', nowIso)
+                .order('created_at', { ascending: false }),
+            )
+          : Promise.resolve([]),
+      ]);
+      freePeriodsByFac = fpMap;
+      hodRes.forEach((u) => {
+        const fid = String(u.faculty_id || '');
+        if (fid && !hodStatusByFac.has(fid)) hodStatusByFac.set(fid, u);
+      });
+    }
+
+    scoredFac.forEach(({ f }) => {
+      const fid = String(f.id || '');
+      const isHod = isHodFaculty(f);
+      if (isHod) {
+        if (user?.role === 'student') {
+          const hodUpd = hodStatusByFac.get(fid);
+          const hodStatus = hodUpd?.status === 'In cabin' ? 'Available in cabin' : 'Not available in cabin';
+          const hodNote = hodUpd?.note ? ` (${String(hodUpd.note)})` : '';
+          blocks.push(
+            `Faculty ${String(f.full_name || 'Head of Department')}: Designation: Head of Department, Status: ${hodStatus}${hodNote}`,
+          );
+        } else {
+          blocks.push(
+            `Faculty ${String(f.full_name || 'Head of Department')}: Designation: Head of Department · Department Leadership`,
+          );
+        }
+      } else {
+        const extras = [
+          `Designation: ${String(f.designation || 'Faculty')}`,
+          `Cabin: ${String(f.cabin || 'Not recorded')}`,
+        ];
+        if (f.office_hours) extras.push(`Office Hours: ${String(f.office_hours)}`);
+        if (f.email) extras.push(`Email: ${String(f.email)}`);
+        if (f.phone) extras.push(`Phone: ${String(f.phone)}`);
+        if (user?.role === 'student' && wantsAvailability) {
+          const fp = freePeriodsByFac.get(fid) || [];
+          if (fp.length > 0) {
+            extras.push(`Free Periods: ${formatFreePeriodsGrouped(fp, requestedDay)}`);
+          }
+        }
+        blocks.push(`Faculty ${String(f.full_name)}: ${extras.join(', ')}`);
+      }
+      addSource(`fac-${fid || String(f.full_name)}`, {
+        type: 'faculty',
+        id: f.id,
+        title: `Faculty: ${String(f.full_name || 'Head of Department')}`,
+      });
+    });
+  }
+
+  if (blocks.length > 0) {
+    return {
+      answer: `Based on verified KARE CSE department records:\n\n${blocks.map((b) => `• ${b}`).join('\n\n')}`,
+      sources,
+    };
+  }
+
+  return {
+    answer: `Sorry ${userName}, I couldn't find verified CSE records matching "${question}". Try asking about a particular faculty name, subject, batch/class coordinator, official procedure (like Bonafide or OD), or downloadable form.`,
+    sources: [],
+  };
+}
+
 function generateClientPassword(length = 14): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*';
   const bytes = new Uint8Array(length);
@@ -3268,58 +3859,20 @@ export const api = {
       return { success: true } as unknown as T;
     }
 
-    // 10. AI Assistant Chat
+    // 10. AI Assistant Chat (Pure RAG over live verified Supabase records — Student Login Only)
     if (route === '/chat') {
       const { question } = (body as { question: string }) || {};
       if (!question?.trim()) throw new ApiError('Question required', 400);
 
-      const q = question.toLowerCase();
-      const [faculty, procedures, documents, inCharges] = await Promise.all([
-        supabase.from('faculty_profiles').select('full_name, designation, cabin').eq('is_active', true).limit(10),
-        supabase.from('procedures').select('title, category, description').eq('is_active', true).limit(10),
-        supabase.from('documents').select('id, title, category, description').eq('is_active', true).limit(10),
-        supabase.from('responsibilities').select('name, description').eq('is_active', true).limit(10),
-      ]);
-
-      const sources: RecordItem[] = [];
-      const contextLines: string[] = [];
-
-      (faculty.data || []).forEach((f) => {
-        if (q.includes(f.full_name.toLowerCase()) || q.includes('cabin') || q.includes('faculty') || q.includes('teacher')) {
-          contextLines.push(`Faculty ${f.full_name}: Designation: ${f.designation || 'N/A'}, Cabin: ${f.cabin || 'Not recorded'}`);
-          sources.push({ title: `Faculty: ${f.full_name}`, type: 'faculty' });
-        }
-      });
-
-      (procedures.data || []).forEach((p) => {
-        if (q.includes(p.title.toLowerCase()) || q.includes('procedure') || q.includes('certificate') || q.includes('permission') || q.includes('leave') || q.includes('hall ticket')) {
-          contextLines.push(`Official Procedure "${p.title}" (${p.category}): ${p.description || 'Consult department procedures'}`);
-          sources.push({ title: `Procedure: ${p.title}`, type: 'procedure' });
-        }
-      });
-
-      (documents.data || []).forEach((d) => {
-        if (q.includes(d.title.toLowerCase()) || q.includes('form') || q.includes('document') || q.includes('regulation') || q.includes('syllabus')) {
-          contextLines.push(`Document "${d.title}" (${d.category}): ${d.description || 'Official CSE document'}`);
-          sources.push({ title: d.title, type: 'document' });
-        }
-      });
-
-      (inCharges.data || []).forEach((r) => {
-        if (q.includes(r.name.toLowerCase()) || q.includes('coordinator') || q.includes('in charge') || q.includes('incharge')) {
-          contextLines.push(`In-Charge Role "${r.name}": ${r.description || 'Assigned faculty responsibility'}`);
-          sources.push({ title: r.name, type: 'responsibility' });
-        }
-      });
-
-      let answer = '';
-      if (contextLines.length > 0) {
-        answer = `Based on verified KARE CSE department records:\n\n${contextLines.map((l) => `• ${l}`).join('\n\n')}`;
-      } else {
-        answer = "I couldn't find verified CSE records matching your exact question. Please consult the 'Faculty in-charges', 'Procedures', or the departmental office.";
+      const user = await getCurrentUserProfile();
+      if (!user || user.role !== 'student') {
+        throw new ApiError('Campus Assistant is available for student accounts only.', 403);
       }
-
-      return { answer, sources } as unknown as T;
+      const response = await runPureRagChat({
+        question: question.trim(),
+        user,
+      });
+      return response as unknown as T;
     }
 
     // 10. Admin creates single staff/faculty/hod/admin account (initial password = faculty_id for faculty/hod)

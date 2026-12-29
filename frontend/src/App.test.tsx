@@ -781,7 +781,11 @@ describe('Campus Connect public landing page', () => {
         expect(screen.getByText('Enrolled students').closest('a')).toHaveAttribute('href', '/app/admin-directory?tab=students');
         expect(screen.getAllByText(/Open details/i)).toHaveLength(4);
       } else {
-        expect(screen.getByRole('button', { name: /Ask Campus Assistant/i })).toBeInTheDocument();
+        if (role === 'student') {
+          expect(screen.getByRole('button', { name: /Ask Campus Assistant/i })).toBeInTheDocument();
+        } else {
+          expect(screen.queryByRole('button', { name: /Ask Campus Assistant/i })).not.toBeInTheDocument();
+        }
         expect(screen.getByText('Department staff').closest('a')).toBeNull();
         expect(screen.getByText('Enrolled students').closest('a')).toBeNull();
         expect(screen.getAllByText(/Open details/i)).toHaveLength(2);
@@ -1729,12 +1733,10 @@ describe('Campus Connect public landing page', () => {
       </MemoryRouter>,
     );
 
-    const welcomeBtn = await screen.findByRole('button', { name: /Ask Campus Assistant/i });
-    expect(welcomeBtn).toHaveTextContent('Ask Campus Assistant');
-    const fabBtn = screen.getByRole('button', { name: /^Campus Assistant$/i });
-    expect(fabBtn).toHaveTextContent('Ask');
-
-    const searchInput = screen.getByLabelText(/Search departmental information/i);
+    const searchInput = await screen.findByLabelText(/Search departmental information/i);
+    expect(screen.queryByRole('button', { name: /Ask Campus Assistant/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Campus Assistant$/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Need assistance\?/i)).not.toBeInTheDocument();
     fireEvent.focus(searchInput);
     fireEvent.change(searchInput, { target: { value: 'Peer' } });
     fireEvent.submit(searchInput.closest('form')!);
@@ -1749,5 +1751,115 @@ describe('Campus Connect public landing page', () => {
     expect(facDialog).not.toHaveTextContent('Weekly Timetable Free Periods & Availability');
     expect(facDialog).not.toHaveTextContent('FREE PERIOD');
     expect(facDialog).not.toHaveTextContent('In Class');
+  });
+
+  it('greets user by name on hi in Campus Assistant and renders procedure/form details with actionable sources', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'stu-chat-1' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase.auth, 'onAuthStateChange').mockReturnValue({
+      data: { subscription: { id: 'sub-chat-rag', callback: vi.fn(), unsubscribe: vi.fn() } },
+    } as never);
+
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'stu-chat-1', email: '99240040112@kare.ac.in', role: 'student', display_name: 'Priya Nair', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'procedures') {
+        return {
+          select: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [
+                  {
+                    id: 'proc-chat-bon',
+                    title: 'Bonafide Certificate',
+                    category: 'Certificates',
+                    description: 'Official student bonafide certificate workflow.',
+                    steps: ['Submit filled form', 'Collect after HOD sign'],
+                    required_documents: ['Student ID Card'],
+                    responsible_faculty: { id: 'fac-1', full_name: 'Dr. Rao', designation: 'Professor', cabin: 'C-201', email: 'rao@kare.ac.in' },
+                  },
+                ],
+                error: null,
+              }),
+              then: (fn: (v: unknown) => unknown) => Promise.resolve(fn({ data: [], count: 1, error: null })),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'documents') {
+        return {
+          select: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [
+                  {
+                    id: 'doc-chat-bon',
+                    title: 'Bonafide Request Form',
+                    category: 'Forms',
+                    description: 'Official PDF form for bonafide applications.',
+                    storage_path: 'forms/bonafide_form.pdf',
+                    original_filename: 'bonafide_form.pdf',
+                    mime_type: 'application/pdf',
+                  },
+                ],
+                error: null,
+              }),
+              then: (fn: (v: unknown) => unknown) => Promise.resolve(fn({ data: [], count: 1, error: null })),
+            }),
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({
+          eq: () => ({
+            limit: async () => ({ data: [], error: null }),
+            then: (fn: (v: unknown) => unknown) => Promise.resolve(fn({ data: [], count: 0, error: null })),
+          }),
+          limit: async () => ({ data: [], error: null }),
+          then: (fn: (v: unknown) => unknown) => Promise.resolve(fn({ data: [], count: 0, error: null })),
+        }),
+      } as never;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const openBtn = await screen.findByRole('button', { name: /^Campus Assistant$/i });
+    fireEvent.click(openBtn);
+    expect(await screen.findByText(/Hi Priya Nair! How can I help you today\?/i)).toBeInTheDocument();
+
+    const chatInput = screen.getByLabelText(/Ask Campus Assistant/i);
+    fireEvent.change(chatInput, { target: { value: 'hi' } });
+    fireEvent.click(screen.getByRole('button', { name: /Send/i }));
+
+    expect(await screen.findByText(/You can ask me about:/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Hi Priya Nair! How can I help you today\?/i).length).toBeGreaterThanOrEqual(2);
+
+    fireEvent.change(chatInput, { target: { value: 'Bonafide procedure and form' } });
+    fireEvent.click(screen.getByRole('button', { name: /Send/i }));
+
+    expect(await screen.findByText(/1\. Submit filled form/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Bonafide Request Form/i).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole('button', { name: /View ↗/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Download ↓/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /View Details →/i }));
+    const procDialog = await screen.findByRole('dialog', { name: /Bonafide Certificate Details/i });
+    expect(procDialog).toHaveTextContent('Collect after HOD sign');
   });
 });

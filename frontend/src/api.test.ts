@@ -146,6 +146,10 @@ describe('Campus Connect API & Supabase Data Layer', () => {
                 error: null,
               }),
             }),
+            in: async (_col: string, ids: string[]) => ({
+              data: ids.map((id) => ({ id, email: `${id}@kare.ac.in` })),
+              error: null,
+            }),
           }),
         } as never;
       }
@@ -490,6 +494,10 @@ describe('Campus Connect API & Supabase Data Layer', () => {
                 data: { id: 'admin-1', email: 'admin@kare.ac.in', role: 'admin', display_name: 'Admin', is_active: true },
                 error: null,
               }),
+            }),
+            in: async (_col: string, ids: string[]) => ({
+              data: ids.map((id) => ({ id, email: `${id}@kare.ac.in` })),
+              error: null,
             }),
           }),
         } as never;
@@ -1689,6 +1697,40 @@ describe('Campus Connect API & Supabase Data Layer', () => {
           }),
         } as never;
       }
+      if (table === 'responsibilities') {
+        return {
+          select: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [
+                  {
+                    id: 'r-23',
+                    name: '2023 Batch Coordinator',
+                    role_name: '2023 Batch Coordinator',
+                    year_scope: 2023,
+                    assignments: [{ effective_to: null, faculty: { id: 'f-16', full_name: 'Faculty 16', cabin: '84A10', email: 'faculty16@kare.ac.in', faculty_alias: 'faculty16', is_active: true } }],
+                  },
+                  {
+                    id: 'r-24',
+                    name: '2024 Batch Coordinator',
+                    role_name: '2024 Batch Coordinator',
+                    year_scope: 2024,
+                    assignments: [{ effective_to: null, faculty: { id: 'f-18', full_name: 'Faculty 18', cabin: '85A2', email: 'faculty18@kare.ac.in', faculty_alias: 'faculty18', is_active: true } }],
+                  },
+                  {
+                    id: 'r-25',
+                    name: '2025 Batch Coordinator',
+                    role_name: '2025 Batch Coordinator',
+                    year_scope: 2025,
+                    assignments: [{ effective_to: null, faculty: { id: 'f-12', full_name: 'Faculty 12', cabin: '83A12', email: 'faculty12@kare.ac.in', faculty_alias: 'faculty12', is_active: true } }],
+                  },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
       return {
         select: () => ({
           eq: () => ({ limit: async () => ({ data: [], error: null }) }),
@@ -1706,12 +1748,175 @@ describe('Campus Connect API & Supabase Data Layer', () => {
     expect(f1Free.answer).not.toContain('Teaches:');
     expect(f1Free.answer).not.toContain('2-CSE-DS');
 
+    const f1Day1Res = await api.post<{ answer: string }>('/chat', { question: 'free period of faculty1 on day1' });
+    expect(f1Day1Res.answer).toContain('Faculty Faculty 1:');
+    expect(f1Day1Res.answer).toContain('Day1: P2');
+    expect(f1Day1Res.answer).not.toContain('Day2:');
+    expect(f1Day1Res.answer).not.toContain('2023 Batch Coordinator');
+    expect(f1Day1Res.answer).not.toContain('2024 Batch Coordinator');
+    expect(f1Day1Res.answer).not.toContain('2025 Batch Coordinator');
+    expect(f1Day1Res.answer).not.toContain('Faculty 16');
+
+    const f1SpaceDay1Res = await api.post<{ answer: string }>('/chat', { question: 'free period of Faculty 1 on day1' });
+    expect(f1SpaceDay1Res.answer).toContain('Faculty Faculty 1:');
+    expect(f1SpaceDay1Res.answer).toContain('Day1: P2');
+    expect(f1SpaceDay1Res.answer).not.toContain('Faculty 16');
+
+    const f1FuzzyAvail = await api.post<{ answer: string }>('/chat', { question: 'availablility of faculty1' });
+    expect(f1FuzzyAvail.answer).toContain('Faculty Faculty 1:');
+    expect(f1FuzzyAvail.answer).toContain('Free Periods:');
+    expect(f1FuzzyAvail.answer).toContain('Day1: P2 (Open)');
+    expect(f1FuzzyAvail.answer).not.toContain('Faculty 10');
+
     const f3Cabin = await api.post<{ answer: string }>('/chat', { question: 'cabin of faculty3' });
     expect(f3Cabin.answer).toContain('Faculty Faculty 3:');
     expect(f3Cabin.answer).toContain('Cabin: Not recorded');
     expect(f3Cabin.answer).not.toContain('Faculty 1');
     expect(f3Cabin.answer).not.toContain('Head of Department');
     expect(f3Cabin.answer).not.toContain('Teaches:');
+
+    // Verify typo-tolerant browse ("avaiable form"), personal "my batch coordinator", and fuzzy entity ("bonafied procedur", "noncgpa incharage")
+    vi.restoreAllMocks();
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'stu-rag-all' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'stu-rag-all', email: '99240040112@kare.ac.in', role: 'student', display_name: 'Student 1', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [{ id: 'sp-1', class_code: '24S01', section: '24S01', year: 3, register_number: '99240040112' }],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'class_coordinators') {
+        return {
+          select: () => ({
+            limit: async () => ({
+              data: [{ id: 'cc-1', class_code: '24S01', faculty: { id: 'f-1', full_name: 'Faculty 1', cabin: '83A1', email: 'faculty1@kare.ac.in', is_active: true } }],
+              error: null,
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'responsibilities') {
+        return {
+          select: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [
+                  {
+                    id: 'resp-2023',
+                    name: '2023 Batch Coordinator',
+                    role_name: '2023 Batch Coordinator',
+                    description: '2023 batch coordinator',
+                    year_scope: 2023,
+                    assignments: [{ effective_to: null, faculty: { id: 'f-16', full_name: 'Faculty 16', cabin: '84A10', email: 'faculty16@kare.ac.in', is_active: true } }],
+                  },
+                  {
+                    id: 'resp-2024',
+                    name: '2024 Batch Coordinator',
+                    role_name: '2024 Batch Coordinator',
+                    description: '2024 batch coordinator',
+                    year_scope: 2024,
+                    assignments: [{ effective_to: null, faculty: { id: 'f-18', full_name: 'Faculty 18', cabin: '85A2', email: 'faculty18@kare.ac.in', is_active: true } }],
+                  },
+                  {
+                    id: 'resp-ncgpa',
+                    name: 'Non-CGPA Overall incharge',
+                    role_name: 'Non-CGPA Overall incharge',
+                    description: 'Overall incharge',
+                    year_scope: null,
+                    assignments: [{ effective_to: null, faculty: { id: 'f-20', full_name: 'Faculty 20', cabin: '85A6', email: 'faculty20@kare.ac.in', is_active: true } }],
+                  },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'procedures') {
+        return {
+          select: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [
+                  {
+                    id: 'p-bon',
+                    title: 'Bonafide Certificate',
+                    category: 'Certificates',
+                    description: 'Bonafide flow',
+                    steps: ['Submit request'],
+                    required_documents: ['ID Card'],
+                    responsible_faculty: null,
+                  },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'documents') {
+        return {
+          select: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [
+                  { id: 'd-bon', title: 'Bonafide Application Form', category: 'Forms', description: 'Bonafide PDF', storage_path: 'forms/b.pdf', original_filename: 'b.pdf', mime_type: 'application/pdf' },
+                  { id: 'd-od', title: 'OD Request Form', category: 'Forms', description: 'OD PDF', storage_path: 'forms/od.pdf', original_filename: 'od.pdf', mime_type: 'application/pdf' },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({
+          eq: () => ({ limit: async () => ({ data: [], error: null }) }),
+          limit: async () => ({ data: [], error: null }),
+        }),
+      } as never;
+    });
+
+    const availFormRes = await api.post<{ answer: string }>('/chat', { question: 'avaiable form' });
+    expect(availFormRes.answer).toContain('Bonafide Application Form');
+    expect(availFormRes.answer).toContain('OD Request Form');
+
+    const formsBareRes = await api.post<{ answer: string }>('/chat', { question: 'forms' });
+    expect(formsBareRes.answer).toContain('Bonafide Application Form');
+
+    const myBatchRes = await api.post<{ answer: string }>('/chat', { question: 'my batch coordinator' });
+    expect(myBatchRes.answer).toContain('2024 Batch Coordinator');
+    expect(myBatchRes.answer).toContain('Faculty 18');
+    expect(myBatchRes.answer).not.toContain('Class (24S01');
+    expect(myBatchRes.answer).not.toContain('Faculty 16');
+
+    const fuzzyProcRes = await api.post<{ answer: string }>('/chat', { question: 'bonafied procedur' });
+    expect(fuzzyProcRes.answer).toContain('Bonafide Certificate');
+
+    const fuzzyInchargeRes = await api.post<{ answer: string }>('/chat', { question: 'noncgpa incharage' });
+    expect(fuzzyInchargeRes.answer).toContain('Non-CGPA Overall incharge');
+    expect(fuzzyInchargeRes.answer).toContain('Faculty 20');
 
     // Faculty callers are rejected on /chat (Campus Assistant is student-only)
     vi.restoreAllMocks();
@@ -1744,5 +1949,156 @@ describe('Campus Connect API & Supabase Data Layer', () => {
       status: 403,
       message: 'Campus Assistant is available for student accounts only.',
     });
+  });
+
+  it('syncs faculty_profiles on user deactivation/activation, blocks self-deactivation, and deletes accounts cleanly', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'admin-1' } } as never },
+      error: null,
+    });
+
+    const facultyUpdates: Array<{ vals: Record<string, unknown>; col: string; valsList: unknown }> = [];
+    const deletedFacCalls: string[] = [];
+
+    const edgeSpy = vi.fn().mockResolvedValue({
+      data: { results: [{ user_id: 'fac-u-1', status: 'deleted' }] },
+      error: null,
+    });
+    vi.spyOn(supabase, 'functions', 'get').mockReturnValue({ invoke: edgeSpy } as never);
+
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'admin-1', email: 'admin@kare.ac.in', role: 'admin', display_name: 'Admin', is_active: true },
+                error: null,
+              }),
+            }),
+            in: async (_col: string, ids: string[]) => ({
+              data: ids.map((id) => ({ id, email: `${id}@kare.ac.in` })),
+              error: null,
+            }),
+          }),
+          update: () => ({
+            eq: (_col: string, id: string) => ({
+              select: () => ({
+                maybeSingle: async () => ({
+                  data: { id, email: 'faculty1@kare.ac.in' },
+                  error: null,
+                }),
+              }),
+            }),
+            in: (_col: string, ids: string[]) => ({
+              select: async () => ({
+                data: ids.map((id) => ({ id, email: `${id}@kare.ac.in` })),
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          update: (vals: Record<string, unknown>) => ({
+            in: async (col: string, list: unknown) => {
+              facultyUpdates.push({ vals, col, valsList: list });
+              return { data: [], error: null };
+            },
+          }),
+          delete: () => ({
+            in: async (_col: string, list: string[]) => {
+              deletedFacCalls.push(...list);
+              return { data: [], error: null };
+            },
+          }),
+        } as never;
+      }
+      return {
+        select: () => ({ eq: () => ({ limit: async () => ({ data: [], error: null }) }) }),
+      } as never;
+    });
+
+    // Block deactivating or deleting self
+    await expect(api.patch('/users/admin-1/active?active=false', {})).rejects.toMatchObject({ status: 400 });
+    await expect(api.delete('/users/admin-1')).rejects.toMatchObject({ status: 400 });
+
+    // Single deactivate syncs faculty_profiles
+    const deact = await api.patch<{ id: string; is_active: boolean }>('/users/fac-u-1/active?active=false', {});
+    expect(deact).toEqual({ id: 'fac-u-1', is_active: false });
+    expect(facultyUpdates.some((u) => u.vals.is_active === false && u.col === 'user_id')).toBe(true);
+
+    // Bulk deactivate rejects self-only selection and syncs valid selections
+    await expect(api.post('/users/bulk-deactivate', { user_ids: ['admin-1'] })).rejects.toMatchObject({ status: 400 });
+    const bulkDeact = await api.post<{ count: number }>('/users/bulk-deactivate', { user_ids: ['fac-u-1', 'admin-1'] });
+    expect(bulkDeact.count).toBe(1);
+
+    // Delete single user calls Edge Function delete_users
+    const delRes = await api.delete<{ deleted: boolean; authDeleted: boolean }>('/users/fac-u-1');
+    expect(delRes.deleted).toBe(true);
+    expect(delRes.authDeleted).toBe(true);
+    expect(edgeSpy).toHaveBeenCalledWith('admin-create-users', {
+      body: { action: 'delete_users', user_ids: ['fac-u-1'] },
+    });
+  });
+
+  it('falls back cleanly when profiles UPDATE ... RETURNING hits SELECT RLS on deactivation', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'admin-1' } } as never },
+      error: null,
+    });
+
+    const fallbackUpdates: Array<{ active: unknown; id: string }> = [];
+    const facultySyncs: unknown[] = [];
+
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'admin-1', email: 'admin@kare.ac.in', role: 'admin', display_name: 'Admin', is_active: true },
+                error: null,
+              }),
+            }),
+            in: async () => ({
+              data: [{ id: 'fac-u-2', email: 'faculty2@kare.ac.in' }],
+              error: null,
+            }),
+          }),
+          update: (vals: Record<string, unknown>) => ({
+            eq: (_col: string, id: string) => ({
+              select: () => ({
+                maybeSingle: async () => ({
+                  data: null,
+                  error: { message: 'new row violates row-level security policy for table "profiles"' },
+                }),
+              }),
+              then: (resolve: (res: { error: null }) => void) => {
+                fallbackUpdates.push({ active: vals.is_active, id });
+                return Promise.resolve({ error: null }).then(resolve);
+              },
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          update: (vals: Record<string, unknown>) => ({
+            in: async (_col: string, list: unknown) => {
+              facultySyncs.push({ vals, list });
+              return { data: [], error: null };
+            },
+          }),
+        } as never;
+      }
+      return {} as never;
+    });
+
+    const res = await api.patch<{ id: string; is_active: boolean }>('/users/fac-u-2/active?active=false', {});
+    expect(res).toEqual({ id: 'fac-u-2', is_active: false });
+    expect(fallbackUpdates).toEqual([{ active: false, id: 'fac-u-2' }]);
+    expect(facultySyncs.length).toBeGreaterThan(0);
   });
 });

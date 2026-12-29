@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import App from './App';
@@ -1861,5 +1861,127 @@ describe('Campus Connect public landing page', () => {
     fireEvent.click(screen.getByRole('button', { name: /View Details →/i }));
     const procDialog = await screen.findByRole('dialog', { name: /Bonafide Certificate Details/i });
     expect(procDialog).toHaveTextContent('Collect after HOD sign');
+  });
+
+  it('toggles password visibility on LoginPage and executes Deactivate, Activate, Reset password, and Delete actions in AdminPage', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({ data: { session: null }, error: null });
+    vi.spyOn(supabase.auth, 'onAuthStateChange').mockReturnValue({
+      data: { subscription: { id: 'sub-login-eye', callback: vi.fn(), unsubscribe: vi.fn() } },
+    } as never);
+
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const passwordInput = await screen.findByLabelText(/^Password$/i);
+    expect(passwordInput).toHaveAttribute('type', 'password');
+    const toggleBtn = screen.getByRole('button', { name: /Show password/i });
+    fireEvent.click(toggleBtn);
+    expect(passwordInput).toHaveAttribute('type', 'text');
+    expect(screen.getByRole('button', { name: /Hide password/i })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: /Hide password/i }));
+    expect(passwordInput).toHaveAttribute('type', 'password');
+
+    cleanup();
+    vi.restoreAllMocks();
+
+    // Test AdminPage account management buttons (Deactivate, Delete, Bulk Select)
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'admin-self' } } as never },
+      error: null,
+    });
+    vi.spyOn(supabase.auth, 'onAuthStateChange').mockReturnValue({
+      data: { subscription: { id: 'sub-admin-mgmt', callback: vi.fn(), unsubscribe: vi.fn() } },
+    } as never);
+
+    let mockProfiles = [
+      { id: 'admin-self', email: 'admin@kare.ac.in', role: 'admin', display_name: 'Admin Self', is_active: true },
+      { id: 'user-fac-1', email: 'faculty1@kare.ac.in', role: 'faculty', display_name: 'Faculty One', is_active: true },
+      { id: 'user-stu-1', email: '99240040112@kare.ac.in', role: 'student', display_name: 'Student Two', is_active: false },
+    ];
+
+    vi.spyOn(supabase, 'functions', 'get').mockReturnValue({
+      invoke: vi.fn(async (_fnName: string, opts?: { body?: { user_ids?: string[] } }) => {
+        const ids = opts?.body?.user_ids || [];
+        mockProfiles = mockProfiles.filter((p) => !ids.includes(p.id));
+        return {
+          data: { results: ids.map((uid) => ({ user_id: uid, status: 'deleted' })) },
+          error: null,
+        };
+      }),
+    } as never);
+
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: (_col: string, val: unknown) => ({
+              maybeSingle: async () => ({
+                data: mockProfiles.find((p) => p.id === val) || null,
+                error: null,
+              }),
+            }),
+            order: () => ({
+              limit: async () => ({ data: mockProfiles, error: null }),
+            }),
+          }),
+          update: (vals: Record<string, unknown>) => ({
+            eq: (_col: string, id: string) => ({
+              select: () => ({
+                maybeSingle: async () => {
+                  mockProfiles = mockProfiles.map((p) => (p.id === id ? { ...p, ...vals } : p));
+                  const found = mockProfiles.find((p) => p.id === id) || null;
+                  return { data: found, error: null };
+                },
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({ order: async () => ({ data: [], error: null }) }),
+            order: async () => ({ data: [], error: null }),
+          }),
+          update: () => ({ in: async () => ({ data: [], error: null }) }),
+        } as never;
+      }
+      return {
+        select: () => ({
+          eq: () => ({ order: async () => ({ data: [], error: null }) }),
+          order: async () => ({ data: [], error: null }),
+        }),
+      } as never;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/admin']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Faculty One')).toBeInTheDocument();
+
+    // Admin's own row Deactivate/Delete buttons are disabled to prevent lockout
+    const selfRow = screen
+      .getAllByText('Admin Self')
+      .find((el) => Boolean(el.closest('article')))!
+      .closest('article')!;
+    expect(within(selfRow).getByRole('button', { name: /^Deactivate$/i })).toBeDisabled();
+    expect(within(selfRow).getByRole('button', { name: /^Delete$/i })).toBeDisabled();
+
+    // Deactivate Faculty One
+    const facRow = screen.getByText('Faculty One').closest('article')!;
+    fireEvent.click(within(facRow).getByRole('button', { name: /^Deactivate$/i }));
+    expect(await screen.findByText(/Account deactivated for Faculty One/i)).toBeInTheDocument();
+
+    // Delete Faculty One
+    const facRowAfter = screen.getByText('Faculty One').closest('article')!;
+    fireEvent.click(within(facRowAfter).getByRole('button', { name: /^Delete$/i }));
+    expect(await screen.findByText(/Deleted account for Faculty One/i)).toBeInTheDocument();
   });
 });

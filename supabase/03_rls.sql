@@ -30,6 +30,7 @@ DROP POLICY IF EXISTS "Users can update their own display name only" ON public.p
 DROP POLICY IF EXISTS "Admins have full access to profiles" ON public.profiles;
 DROP POLICY IF EXISTS "Users can select their own profile" ON public.profiles;
 DROP POLICY IF EXISTS "Authenticated users can view active profiles" ON public.profiles;
+DROP POLICY IF EXISTS "Admins can view any profile" ON public.profiles;
 DROP POLICY IF EXISTS "Users can update their own display name" ON public.profiles;
 DROP POLICY IF EXISTS "Admins can insert profiles" ON public.profiles;
 DROP POLICY IF EXISTS "Admins can update any profile" ON public.profiles;
@@ -47,14 +48,20 @@ CREATE POLICY "Authenticated users can view active profiles"
   TO authenticated
   USING (is_active = true);
 
--- 2c. Users can update their own display name
+-- 2c. Admins can view any profile (including inactive accounts & UPDATE RETURNING)
+CREATE POLICY "Admins can view any profile"
+  ON public.profiles FOR SELECT
+  TO authenticated
+  USING (public.is_admin());
+
+-- 2d. Users can update their own display name
 CREATE POLICY "Users can update their own display name"
   ON public.profiles FOR UPDATE
   TO authenticated
   USING (id = auth.uid())
   WITH CHECK (id = auth.uid());
 
--- 2d. Admins can insert, update, or delete profiles
+-- 2e. Admins can insert, update, or delete profiles
 CREATE POLICY "Admins can insert profiles"
   ON public.profiles FOR INSERT
   TO authenticated

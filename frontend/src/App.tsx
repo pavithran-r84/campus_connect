@@ -134,6 +134,7 @@ function LoginPage({ onLogin, error }: {
 }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState('');
 
@@ -172,7 +173,28 @@ function LoginPage({ onLogin, error }: {
           <p className="eyebrow">WELCOME BACK</p><h2>Sign in to your account</h2><p className="muted">Use your campus account or student register number to continue.</p>
           {displayError && <div className="alert alert-error" role="alert">{displayError}</div>}
           <label>Email address or Register Number<input type="text" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" placeholder="e.g. 99240040112 or you@campus.edu" required /></label>
-          <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" placeholder="Enter your password" required /></label>
+          <label>
+            Password
+            <div className="password-input-wrap">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+                placeholder="Enter your password"
+                required
+              />
+              <button
+                type="button"
+                className="password-toggle-btn"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword((prev) => !prev)}
+              >
+                {showPassword ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          </label>
           <button className="button button-primary button-full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <span aria-hidden="true">→</span></button>
           <p className="login-footnote">Students can sign in using their register number (initial password is the register number).</p>
         </form>
@@ -498,7 +520,7 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
             <Route path="class-coordinators" element={user.role === 'hod' || user.role === 'admin' ? <ClassCoordinatorDetailsPage /> : <Navigate to="/app" replace />} />
             <Route path="manage-resources" element={user.role === 'hod' || user.role === 'admin' ? <ManageResourcesPage /> : <Navigate to="/app" replace />} />
             <Route path="admin-directory" element={user.role === 'admin' ? <AdminDirectoryPage /> : <Navigate to="/app" replace />} />
-            <Route path="admin" element={user.role === 'admin' ? <AdminPage /> : <Navigate to="/app" replace />} />
+            <Route path="admin" element={user.role === 'admin' ? <AdminPage currentUserId={user.id} /> : <Navigate to="/app" replace />} />
 
             <Route path="*" element={<Navigate to="/app" replace />} />
           </Routes>
@@ -7052,7 +7074,7 @@ function SearchPage({ user }: { user: User }) {
 // --------------------------------------------------------------------
 // SECTION E2: ADMIN PAGE (USER ACCOUNTS)
 // --------------------------------------------------------------------
-function AdminPage() {
+function AdminPage({ currentUserId }: { currentUserId?: string }) {
   const [users, setUsers] = useState<RecordItem[]>([]);
   const [facultyRecords, setFacultyRecords] = useState<RecordItem[]>([]);
   const [studentRecords, setStudentRecords] = useState<RecordItem[]>([]);
@@ -7084,11 +7106,29 @@ function AdminPage() {
     setError('');
     try {
       await api.patch(`/users/${record.id}/active?active=${active}`, {});
-      setNotice(`Account ${active ? 'activated' : 'deactivated'}.`);
+      setNotice(`Account ${active ? 'activated' : 'deactivated'} for ${recordTitle(record)}.`);
       setSelectedUserIds((prev) => prev.filter((id) => id !== String(record.id)));
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update user.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteSingleUser = async (record: RecordItem) => {
+    if (!record.id) return;
+    if (!window.confirm(`Permanently delete ${recordTitle(record)} (${String(record.email || '')})? This removes their login and directory profile.`)) return;
+    setBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      const res = await api.delete<{ deleted?: boolean; warning?: string }>(`/users/${record.id}`);
+      setNotice(res?.warning ? `Deleted ${recordTitle(record)}. ${res.warning}` : `Deleted account for ${recordTitle(record)}.`);
+      setSelectedUserIds((prev) => prev.filter((id) => id !== String(record.id)));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete account.');
     } finally {
       setBusy(false);
     }
@@ -7107,6 +7147,24 @@ function AdminPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to deactivate selected accounts.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteSelected = async () => {
+    if (selectedUserIds.length === 0) return;
+    if (!window.confirm(`Permanently delete ${selectedUserIds.length} selected account(s)? This removes their logins and directory profiles.`)) return;
+    setBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      const res = await api.post<{ count: number; warning?: string }>('/users/bulk-delete', { user_ids: selectedUserIds });
+      setNotice(res?.warning ? `Deleted ${res.count} account(s). ${res.warning}` : `Deleted ${res.count} selected account(s).`);
+      setSelectedUserIds([]);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete selected accounts.');
     } finally {
       setBusy(false);
     }
@@ -7237,19 +7295,30 @@ function AdminPage() {
               Registered accounts ({qLower ? `${filteredUsers.length} of ${users.length}` : users.length})
             </h2>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             {selectedUserIds.length > 0 && (
-              <button
-                type="button"
-                className="button button-outline"
-                style={{ color: 'var(--error-text)', borderColor: 'var(--error-border)' }}
-                disabled={busy}
-                onClick={() => void deactivateSelected()}
-              >
-                Deactivate selected ({selectedUserIds.length})
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="button button-outline"
+                  style={{ color: 'var(--error-text)', borderColor: 'var(--error-border)' }}
+                  disabled={busy}
+                  onClick={() => void deactivateSelected()}
+                >
+                  Deactivate selected ({selectedUserIds.length})
+                </button>
+                <button
+                  type="button"
+                  className="button button-outline"
+                  style={{ color: 'var(--error-text)', borderColor: 'var(--error-border)' }}
+                  disabled={busy}
+                  onClick={() => void deleteSelected()}
+                >
+                  Delete selected ({selectedUserIds.length})
+                </button>
+              </>
             )}
-            <button className="text-button" onClick={() => void load()}>Refresh ↻</button>
+            <button type="button" className="text-button" disabled={busy} onClick={() => void load()}>Refresh ↻</button>
           </div>
         </div>
 
@@ -7277,10 +7346,11 @@ function AdminPage() {
         ) : (
           <div className="document-list">
             {(() => {
-              const activeVisibleIds = filteredUsers
-                .filter(({ user: u }) => u.is_active === true && u.id)
+              const selectableVisibleIds = filteredUsers
+                .filter(({ user: u }) => u.id && String(u.id) !== currentUserId)
                 .map(({ user: u }) => String(u.id));
-              const allVisibleSelected = activeVisibleIds.length > 0 && activeVisibleIds.every((id) => selectedUserIds.includes(id));
+              const allVisibleSelected =
+                selectableVisibleIds.length > 0 && selectableVisibleIds.every((id) => selectedUserIds.includes(id));
               return (
                 <div className="document-row" style={{ background: 'var(--bg-secondary)', padding: '8px 16px', justifyContent: 'space-between' }}>
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, margin: 0, cursor: 'pointer', fontSize: 12 }}>
@@ -7288,16 +7358,16 @@ function AdminPage() {
                       type="checkbox"
                       style={{ width: 15, height: 15 }}
                       checked={allVisibleSelected}
-                      disabled={activeVisibleIds.length === 0}
+                      disabled={selectableVisibleIds.length === 0}
                       onChange={(e) => {
                         if (e.target.checked) {
-                          setSelectedUserIds((prev) => Array.from(new Set([...prev, ...activeVisibleIds])));
+                          setSelectedUserIds((prev) => Array.from(new Set([...prev, ...selectableVisibleIds])));
                         } else {
-                          setSelectedUserIds((prev) => prev.filter((id) => !activeVisibleIds.includes(id)));
+                          setSelectedUserIds((prev) => prev.filter((id) => !selectableVisibleIds.includes(id)));
                         }
                       }}
                     />
-                    Select all active ({activeVisibleIds.length})
+                    Select all ({selectableVisibleIds.length})
                   </label>
                   <span className="muted" style={{ fontSize: 11 }}>{selectedUserIds.length} selected</span>
                 </div>
@@ -7305,6 +7375,7 @@ function AdminPage() {
             })()}
             {filteredUsers.map(({ user: u, linkedFac, linkedStu }) => {
               const uid = String(u.id || '');
+              const isSelf = Boolean(currentUserId && uid === currentUserId);
               const isChecked = uid !== '' && selectedUserIds.includes(uid);
               const extraParts: string[] = [];
               if (linkedStu?.register_number) extraParts.push(`Reg: ${String(linkedStu.register_number)}`);
@@ -7319,11 +7390,11 @@ function AdminPage() {
                   <input
                     type="checkbox"
                     aria-label={`Select ${recordTitle(u)}`}
-                    style={{ width: 15, height: 15, flexShrink: 0, cursor: u.is_active ? 'pointer' : 'not-allowed' }}
+                    style={{ width: 15, height: 15, flexShrink: 0, cursor: !isSelf && uid ? 'pointer' : 'not-allowed' }}
                     checked={isChecked}
-                    disabled={!u.is_active || !uid}
+                    disabled={isSelf || !uid}
                     onChange={(e) => {
-                      if (!uid) return;
+                      if (!uid || isSelf) return;
                       setSelectedUserIds((prev) =>
                         e.target.checked ? [...prev, uid] : prev.filter((id) => id !== uid),
                       );
@@ -7344,12 +7415,28 @@ function AdminPage() {
                       {u.is_active ? 'Active' : 'Inactive'}
                     </p>
                   </div>
-                  <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                  <div style={{ display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
                     <button type="button" className="button button-outline" disabled={busy} onClick={() => void resetUserPassword(u)}>
                       Reset password
                     </button>
-                    <button type="button" className="button button-outline" disabled={busy} onClick={() => void toggleUser(u)}>
+                    <button
+                      type="button"
+                      className="button button-outline"
+                      disabled={busy || isSelf}
+                      title={isSelf ? 'You cannot deactivate your own account' : undefined}
+                      onClick={() => void toggleUser(u)}
+                    >
                       {u.is_active ? 'Deactivate' : 'Activate'}
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-outline"
+                      style={!isSelf ? { color: 'var(--error-text)', borderColor: 'var(--error-border)' } : undefined}
+                      disabled={busy || isSelf}
+                      title={isSelf ? 'You cannot delete your own account' : undefined}
+                      onClick={() => void deleteSingleUser(u)}
+                    >
+                      Delete
                     </button>
                   </div>
                 </article>

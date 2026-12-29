@@ -73,6 +73,10 @@ input,textarea,select{width:100%;border:1px solid var(--border);border-radius:6p
 input::placeholder,textarea::placeholder{color:var(--text-secondary)}
 input:focus,textarea:focus,select:focus{border-color:var(--primary-blue);box-shadow:0 0 0 3px var(--focus-ring)}
 .login-form label{margin-bottom:17px}
+.password-input-wrap{position:relative;display:flex;align-items:center}
+.password-input-wrap input{padding-right:64px}
+.password-toggle-btn{position:absolute;right:8px;border:0;background:transparent;color:var(--primary-blue);font-size:11px;font-weight:700;padding:4px 8px;border-radius:4px;cursor:pointer}
+.password-toggle-btn:hover{background:var(--bg-secondary);color:var(--secondary-blue)}
 .login-footnote{text-align:center;font-size:10px;color:var(--text-secondary);margin-top:18px}
 .demo-login-panel{margin-top:24px;padding-top:20px;border-top:1px solid var(--border)}.demo-login-panel>.eyebrow{margin-bottom:7px}.demo-login-panel>.muted{font-size:11px;margin-bottom:12px}.demo-login-buttons{display:grid;gap:8px}.demo-login-buttons .button{width:100%;font-size:11px}
 .alert{border-radius:6px;padding:10px 12px;font-size:12px;margin:12px 0 16px;line-height:1.5}

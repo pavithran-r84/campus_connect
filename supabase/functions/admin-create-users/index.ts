@@ -74,6 +74,58 @@ Deno.serve(async (req: Request) => {
     }
 
     const body = await req.json();
+
+    if (body?.action === 'delete_users') {
+      const targetIds: string[] = Array.isArray(body?.user_ids)
+        ? Array.from(new Set(body.user_ids.map((id: unknown) => String(id || '').trim()).filter(Boolean)))
+        : [];
+      if (targetIds.length === 0) {
+        return new Response(JSON.stringify({ error: 'No user_ids provided for deletion.' }), {
+          status: 400,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+
+      const deleteResults: Array<{ user_id: string; status: 'deleted' | 'error'; error?: string }> = [];
+      for (const uid of targetIds) {
+        if (uid === caller.id) {
+          deleteResults.push({ user_id: uid, status: 'error', error: 'Cannot delete your own admin account.' });
+          continue;
+        }
+        try {
+          // faculty_profiles.user_id is ON DELETE SET NULL, so delete linked faculty record explicitly
+          const { error: facDelErr } = await adminClient.from('faculty_profiles').delete().eq('user_id', uid);
+          if (facDelErr) throw facDelErr;
+
+          const { error: authDelErr } = await adminClient.auth.admin.deleteUser(uid);
+          if (authDelErr) {
+            // If user already missing in Auth, ensure profile row is deleted cleanly
+            const { error: profDelErr } = await adminClient.from('profiles').delete().eq('id', uid);
+            if (profDelErr) throw new Error(authDelErr.message);
+          }
+          deleteResults.push({ user_id: uid, status: 'deleted' });
+        } catch (err) {
+          deleteResults.push({
+            user_id: uid,
+            status: 'error',
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      if (targetIds.length === 1 && deleteResults[0]?.status === 'error') {
+        return new Response(JSON.stringify({ error: deleteResults[0].error, results: deleteResults }), {
+          status: 400,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+
+      return new Response(JSON.stringify({ results: deleteResults }), {
+        status: 200,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     const users: ProvisionUserInput[] = Array.isArray(body?.users) ? body.users : [];
     if (users.length === 0) {
       return new Response(JSON.stringify({ error: 'No users provided.' }), {
@@ -188,13 +240,25 @@ Deno.serve(async (req: Request) => {
           continue;
         }
 
+        let existingIsActive = true;
+        if (status === 'reset' || status === 'reused') {
+          const { data: prevProf } = await adminClient
+            .from('profiles')
+            .select('is_active')
+            .eq('id', userId)
+            .maybeSingle();
+          if (prevProf && typeof prevProf.is_active === 'boolean') {
+            existingIsActive = prevProf.is_active;
+          }
+        }
+
         // Ensure public.profiles carries the exact role & display name (overrides trigger's student default)
         const profilePayload: Record<string, unknown> = {
           id: userId,
           email: normalizedEmail,
           role,
           display_name: displayName,
-          is_active: true,
+          is_active: status === 'created' ? true : existingIsActive,
           updated_at: new Date().toISOString(),
         };
         if (status === 'created' || status === 'reset') {

@@ -278,11 +278,61 @@ function hasRagWord(hayNorm: string, tok: string): boolean {
   return new RegExp(`(?:^| )${escapeRagRegex(tok)}(?: |$)`, 'i').test(hayNorm);
 }
 
+const RAG_CANONICAL_KEYWORDS = [
+  'advisor', 'availability', 'available', 'batch', 'cabin', 'cabins', 'certificate',
+  'certificates', 'class', 'contact', 'contacts', 'coordinator', 'coordinators',
+  'department', 'details', 'document', 'documents', 'download', 'faculty', 'form',
+  'forms', 'friday', 'incharge', 'incharges', 'monday', 'office', 'period', 'periods',
+  'procedure', 'procedures', 'professor', 'schedule', 'teacher', 'teachers', 'thursday',
+  'timetable', 'tuesday', 'wednesday',
+] as const;
+
+const RAG_CANONICAL_SET = new Set<string>(RAG_CANONICAL_KEYWORDS);
+
+function damerauDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => Array<number>(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+    }
+  }
+  return dp[m][n];
+}
+
+function fuzzyNormalizeKeyword(word: string): string {
+  const lower = word.toLowerCase();
+  if (lower.length < 5 || /\d/.test(lower) || RAG_CANONICAL_SET.has(lower) || RAG_STOPWORDS.has(lower)) {
+    return lower;
+  }
+  let bestKw = lower;
+  let bestDist = Infinity;
+  for (const kw of RAG_CANONICAL_KEYWORDS) {
+    if (kw[0] !== lower[0] || Math.abs(kw.length - lower.length) > 2) continue;
+    const maxAllowed = kw.length >= 8 ? 2 : 1;
+    const dist = damerauDistance(lower, kw);
+    if (dist <= maxAllowed && dist < bestDist) {
+      bestDist = dist;
+      bestKw = kw;
+    }
+  }
+  return bestKw;
+}
+
 function normalizeRagTypos(raw: string): string {
   return raw
+    .replace(/\bfaculty\s+(\d+)\b/gi, 'faculty$1')
     .replace(/\bpreiods?\b/gi, 'period')
-    .replace(/\bavial?ab(?:le|ility)\b/gi, 'availability')
-    .replace(/\btimetabel\b/gi, 'timetable');
+    .replace(/\bavaiable\b/gi, 'available')
+    .replace(/[a-z0-9]+/gi, (tok) => fuzzyNormalizeKeyword(tok));
 }
 
 function resolveRequestedDay(rawLower: string): { day_of_week: number; name: string } | null {
@@ -366,6 +416,22 @@ function tokenizeRagEntities(raw: string): {
   };
 }
 
+function hasFuzzyRagToken(hayNorm: string, tok: string): 'exact' | 'fuzzy' | 'none' {
+  if (!hayNorm || !tok) return 'none';
+  if (hasRagToken(hayNorm, tok)) return 'exact';
+  if (tok.length >= 5 && !/\d/.test(tok)) {
+    const collapsed = hayNorm.replace(/ /g, '');
+    if (collapsed.includes(tok)) return 'exact';
+    const hayWords = hayNorm.split(' ');
+    for (const hw of hayWords) {
+      if (hw.length >= 5 && hw[0] === tok[0] && Math.abs(hw.length - tok.length) <= 1 && damerauDistance(tok, hw) === 1) {
+        return 'fuzzy';
+      }
+    }
+  }
+  return 'none';
+}
+
 function scoreRagFields(
   primaryText: string,
   secondaryText: string,
@@ -382,19 +448,32 @@ function scoreRagFields(
   let primaryHits = 0;
   let secondaryHits = 0;
 
-  if (entityPhrase.length >= 3 && pNorm.includes(entityPhrase)) {
+  const phraseHasDigit = /\d/.test(entityPhrase);
+  if (
+    entityPhrase.length >= 3 &&
+    (phraseHasDigit
+      ? hasRagWord(pNorm, entityPhrase)
+      : pNorm.includes(entityPhrase) || pNorm.replace(/ /g, '').includes(entityPhrase.replace(/ /g, '')))
+  ) {
     score += 40;
-  } else if (entityPhrase.length >= 4 && sNorm.includes(entityPhrase)) {
+  } else if (
+    entityPhrase.length >= 4 &&
+    (phraseHasDigit ? hasRagWord(sNorm, entityPhrase) : sNorm.includes(entityPhrase))
+  ) {
     score += 14;
   }
 
   for (const tok of entityTokens) {
-    if (hasRagToken(pNorm, tok)) {
+    const pHit = hasFuzzyRagToken(pNorm, tok);
+    if (pHit !== 'none') {
       primaryHits += 1;
-      score += 12 + (hasRagWord(pNorm, tok) ? 4 : 0);
-    } else if (hasRagToken(sNorm, tok)) {
-      secondaryHits += 1;
-      score += 3 + (hasRagWord(sNorm, tok) ? 1 : 0);
+      score += (pHit === 'exact' ? 12 : 8) + (hasRagWord(pNorm, tok) ? 4 : 0);
+    } else {
+      const sHit = hasFuzzyRagToken(sNorm, tok);
+      if (sHit !== 'none') {
+        secondaryHits += 1;
+        score += (sHit === 'exact' ? 3 : 2) + (hasRagWord(sNorm, tok) ? 1 : 0);
+      }
     }
   }
 
@@ -455,35 +534,46 @@ async function runPureRagChat({
   }
 
   // Evaluate each chat message strictly independently (never mix with previous chat history)
-  const { entityTokens, expandedEntityTokens, entityPhrase } = tokenizeRagEntities(normalizedQuestion);
+  const { entityTokens, expandedEntityTokens } = tokenizeRagEntities(normalizedQuestion);
   const phraseLower = normalizedQuestion.toLowerCase().trim();
   const qLower = phraseLower;
   const requestedDay = resolveRequestedDay(qLower);
 
   const wantsClassCoordinator = /\b(my\s+class\s+coordinator|class\s+coordinator|my\s+advisor|class\s+advisor)\b/i.test(qLower);
+  const wantsMyContext = /\b(my|mine|me|our)\b/i.test(phraseLower);
+  const wantsMyBatch = wantsMyContext && /\bbatch\b/i.test(phraseLower);
+  const wantsMyClass = wantsClassCoordinator || (wantsMyContext && /\b(class|section)\b/i.test(phraseLower) && !wantsMyBatch);
   const wantsHodStatus = /\b(hod|head of department)\b/i.test(qLower);
   const wantsProcedures = /\b(procedure|procedures|process|step|steps|apply|workflow)\b/i.test(qLower);
   const wantsForms = /\b(form|forms|document|documents|doc|docs|pdf|template|download)\b/i.test(qLower);
   const wantsInCharges =
-    /\b(incharge|incharges|in-charge|in charge|batch coordinator|batch coordinators|coordinator|coordinators|responsibility|responsibilities)\b/i.test(qLower) &&
-    !wantsClassCoordinator;
-  const wantsFaculty = /\b(faculty|teacher|teachers|professor|cabin|cabins|email|phone|contact|hod|head of department)\b/i.test(qLower);
+    (/\b(incharge|incharges|in-charge|in charge|batch coordinator|batch coordinators|coordinator|coordinators|responsibility|responsibilities)\b/i.test(qLower) &&
+      !wantsClassCoordinator) ||
+    wantsMyBatch;
+  const wantsFaculty = /\b(faculty\d*|teacher|teachers|professor|cabin|cabins|email|phone|contact|hod|head of department)\b/i.test(qLower);
   const wantsAvailability = /\b(free|available|availability|when|meet|slot|schedule|period|periods|today|in cabin)\b/i.test(qLower);
-  const wantsMyContext = /\b(my|mine|me)\b/i.test(phraseLower);
+
+  // Strip 'our' if user asked "our batch" cleanly; browse mode activates for any category query with no entity tokens
+  const cleanEntityTokens = entityTokens.filter((t) => t !== 'our');
+  const cleanEntityPhrase = cleanEntityTokens.join(' ');
+  const hasCategoryBrowseIntent = wantsForms || wantsProcedures || wantsInCharges || wantsFaculty || wantsAvailability;
   const wantsListAll =
-    /\b(all|list|what\s+are|what\s+forms|what\s+documents|what\s+procedures|what\s+coordinators|show\s+all|available)\b/i.test(phraseLower) &&
-    entityTokens.length === 0;
+    cleanEntityTokens.length === 0 &&
+    !wantsMyClass &&
+    !wantsMyBatch &&
+    !wantsHodStatus &&
+    (hasCategoryBrowseIntent || /\b(all|list|what\s+are|show\s+all|available)\b/i.test(phraseLower));
 
   const hasExplicitCategory =
-    wantsClassCoordinator || wantsHodStatus || wantsProcedures || wantsForms || wantsInCharges || wantsFaculty;
+    wantsMyClass || wantsMyBatch || wantsHodStatus || wantsProcedures || wantsForms || wantsInCharges || wantsFaculty || wantsAvailability;
 
-  const includeProcedures = wantsProcedures || (!hasExplicitCategory && entityTokens.length > 0);
-  const includeForms = wantsForms || (!hasExplicitCategory && entityTokens.length > 0);
-  const includeInCharges = wantsInCharges || (!hasExplicitCategory && entityTokens.length > 0);
+  const includeProcedures = wantsProcedures || (!hasExplicitCategory && cleanEntityTokens.length > 0);
+  const includeForms = wantsForms || (!hasExplicitCategory && cleanEntityTokens.length > 0);
+  const includeInCharges = wantsInCharges || (!hasExplicitCategory && cleanEntityTokens.length > 0);
   const includeFaculty =
     wantsHodStatus ||
     (wantsFaculty && !wantsInCharges) ||
-    (!hasExplicitCategory && entityTokens.length > 0) ||
+    (!hasExplicitCategory && cleanEntityTokens.length > 0) ||
     (wantsAvailability && !wantsInCharges && !wantsProcedures && !wantsForms);
 
   const [facultyRows, procedureRows, documentRows, respRows, coordRows] = await Promise.all([
@@ -550,8 +640,10 @@ async function runPureRagChat({
     sources.push(src);
   };
 
-  // Student personal class & coordinator context
-  if (wantsClassCoordinator || (wantsMyContext && /\b(class|batch)\b/i.test(phraseLower))) {
+  // Student personal class / batch context (loads once when asking my class or my batch)
+  let studentBatchNumber: number | null = null;
+  let studentClassCode = '';
+  if (wantsMyClass || wantsMyBatch) {
     const stuRows = await safeRagRows<RecordItem>(() =>
       supabase
         .from('student_profiles')
@@ -560,39 +652,43 @@ async function runPureRagChat({
         .limit(1),
     );
     const stu = stuRows[0];
-    const stuClass = String(stu?.class_code || stu?.section || '').trim();
-    if (stuClass) {
-      const batchInfo = resolveStudentBatchInfo(stuClass, typeof stu?.year === 'number' ? stu.year : null);
-      const matchCoord = coordRows.find(
-        (c) => String(c.class_code || '').trim().toLowerCase() === stuClass.toLowerCase(),
-      );
-      const coordFac = (Array.isArray(matchCoord?.faculty) ? matchCoord?.faculty[0] : matchCoord?.faculty) as RecordItem | undefined;
-      if (coordFac && coordFac.is_active !== false) {
-        const isHod = isHodFaculty(coordFac);
-        blocks.push(
-          isHod
-            ? `Your Class (${stuClass}${batchInfo.batch ? ` · ${batchInfo.batch} Batch · ${batchInfo.year_label}` : ''}) Coordinator: Head of Department (Department Office)`
-            : `Your Class (${stuClass}${batchInfo.batch ? ` · ${batchInfo.batch} Batch · ${batchInfo.year_label}` : ''}) Coordinator: ${String(coordFac.full_name)} · ${String(coordFac.designation || 'Faculty')}, Cabin: ${String(coordFac.cabin || 'Not recorded')}${coordFac.phone ? `, Phone: ${String(coordFac.phone)}` : ''}${coordFac.email ? `, Email: ${String(coordFac.email)}` : ''}`,
-        );
-        addSource(`coord-${stuClass}`, {
-          type: 'faculty',
-          id: coordFac.id,
-          title: `Class Coordinator (${stuClass}): ${String(coordFac.full_name)}`,
-        });
-      } else {
-        blocks.push(
-          `Your Class Profile: ${stuClass}${batchInfo.batch ? ` (${batchInfo.batch} Batch · ${batchInfo.year_label})` : ''}. No individual Class Coordinator assigned yet.`,
-        );
-      }
-    }
+    studentClassCode = String(stu?.class_code || stu?.section || '').trim();
+    if (studentClassCode) {
+      const batchInfo = resolveStudentBatchInfo(studentClassCode, typeof stu?.year === 'number' ? stu.year : null);
+      studentBatchNumber = batchInfo.batch;
 
-    // Pure student class coordinator lookup: return only their coordinator if no other topic was asked
-    const nonCoordTokens = entityTokens.filter((t) => t !== stuClass.toLowerCase());
-    if (wantsClassCoordinator && !wantsHodStatus && !wantsProcedures && !wantsForms && !wantsInCharges && nonCoordTokens.length === 0 && blocks.length > 0) {
-      return {
-        answer: `Based on verified KARE CSE department records:\n\n${blocks.map((b) => `• ${b}`).join('\n\n')}`,
-        sources,
-      };
+      if (wantsMyClass) {
+        const matchCoord = coordRows.find(
+          (c) => String(c.class_code || '').trim().toLowerCase() === studentClassCode.toLowerCase(),
+        );
+        const coordFac = (Array.isArray(matchCoord?.faculty) ? matchCoord?.faculty[0] : matchCoord?.faculty) as RecordItem | undefined;
+        if (coordFac && coordFac.is_active !== false) {
+          const isHod = isHodFaculty(coordFac);
+          blocks.push(
+            isHod
+              ? `Your Class (${studentClassCode}${batchInfo.batch ? ` · ${batchInfo.batch} Batch · ${batchInfo.year_label}` : ''}) Coordinator: Head of Department (Department Office)`
+              : `Your Class (${studentClassCode}${batchInfo.batch ? ` · ${batchInfo.batch} Batch · ${batchInfo.year_label}` : ''}) Coordinator: ${String(coordFac.full_name)} · ${String(coordFac.designation || 'Faculty')}, Cabin: ${String(coordFac.cabin || 'Not recorded')}${coordFac.phone ? `, Phone: ${String(coordFac.phone)}` : ''}${coordFac.email ? `, Email: ${String(coordFac.email)}` : ''}`,
+          );
+          addSource(`coord-${studentClassCode}`, {
+            type: 'faculty',
+            id: coordFac.id,
+            title: `Class Coordinator (${studentClassCode}): ${String(coordFac.full_name)}`,
+          });
+        } else {
+          blocks.push(
+            `Your Class Profile: ${studentClassCode}${batchInfo.batch ? ` (${batchInfo.batch} Batch · ${batchInfo.year_label})` : ''}. No individual Class Coordinator assigned yet.`,
+          );
+        }
+
+        // Pure student class coordinator lookup: return only their coordinator if no other topic was asked
+        const nonCoordTokens = cleanEntityTokens.filter((t) => t !== studentClassCode.toLowerCase());
+        if (wantsClassCoordinator && !wantsMyBatch && !wantsHodStatus && !wantsProcedures && !wantsForms && !wantsInCharges && nonCoordTokens.length === 0 && blocks.length > 0) {
+          return {
+            answer: `Based on verified KARE CSE department records:\n\n${blocks.map((b) => `• ${b}`).join('\n\n')}`,
+            sources,
+          };
+        }
+      }
     }
   }
 
@@ -607,7 +703,7 @@ async function runPureRagChat({
         const secondary = `${String(p.description || '')} ${steps.join(' ')} ${reqDocs.join(' ')} ${String(rf?.full_name || '')}`;
         const score = wantsListAll && wantsProcedures
           ? 10
-          : scoreRagFields(primary, secondary, entityTokens, expandedEntityTokens, entityPhrase);
+          : scoreRagFields(primary, secondary, cleanEntityTokens, expandedEntityTokens, cleanEntityPhrase);
         return { p, steps, reqDocs, rf, score };
       }),
       wantsListAll ? 6 : 3,
@@ -653,7 +749,7 @@ async function runPureRagChat({
         const secondary = `${String(d.description || '')}`;
         const score = wantsListAll && wantsForms
           ? 10
-          : scoreRagFields(primary, secondary, entityTokens, expandedEntityTokens, entityPhrase);
+          : scoreRagFields(primary, secondary, cleanEntityTokens, expandedEntityTokens, cleanEntityPhrase);
         return { d, score };
       }),
       wantsListAll ? 6 : 3,
@@ -679,8 +775,18 @@ async function runPureRagChat({
     });
   }
 
-  // Score In-Charge Roles / Batch Coordinators
+  // Score In-Charge Roles / Batch Coordinators (also resolves "my batch coordinator" via studentBatchNumber)
   if (includeInCharges) {
+    const effectiveBatchTokens =
+      wantsMyBatch && studentBatchNumber && cleanEntityTokens.length === 0
+        ? [String(studentBatchNumber)]
+        : cleanEntityTokens;
+    const effectiveBatchExpanded =
+      wantsMyBatch && studentBatchNumber && cleanEntityTokens.length === 0
+        ? [String(studentBatchNumber), String(studentBatchNumber).slice(2)]
+        : expandedEntityTokens;
+    const effectiveBatchPhrase = effectiveBatchTokens.join(' ');
+
     const scoredResps = filterScoredSection(
       respRows.map((r) => {
         const roleTitle = String(r.role_name || r.name || '');
@@ -688,16 +794,21 @@ async function runPureRagChat({
         const activeAssigns = (Array.isArray(r.assignments) ? r.assignments : [])
           .filter((a: RecordItem) => !a.effective_to && a.faculty && (a.faculty as RecordItem).is_active !== false)
           .map((a: RecordItem) => a.faculty as RecordItem);
-        const assignedText = activeAssigns.map((f) => String(f.full_name || '')).join(' ');
+        const assignedText = activeAssigns
+          .map((f) => `${String(f.full_name || '')} ${String(f.full_name || '').replace(/\s+/g, '')} ${String(f.faculty_alias || '')}`)
+          .join(' ');
         const primary = `${roleTitle} ${String(r.name || '')} ${yearScope ? `${yearScope} batch` : ''} ${assignedText}`;
         const secondary = `${String(r.description || '')}`;
-        const score = wantsListAll && wantsInCharges
+        let score = wantsListAll && wantsInCharges && !(wantsMyBatch && studentBatchNumber)
           ? 10
-          : scoreRagFields(primary, secondary, entityTokens, expandedEntityTokens, entityPhrase);
+          : scoreRagFields(primary, secondary, effectiveBatchTokens, effectiveBatchExpanded, effectiveBatchPhrase);
+        if (wantsMyBatch && studentBatchNumber && Number(r.year_scope) === studentBatchNumber) {
+          score += 30;
+        }
         return { r, roleTitle, yearScope, activeAssigns, score };
       }),
       wantsListAll ? 6 : 3,
-      wantsListAll && wantsInCharges,
+      wantsListAll && wantsInCharges && !(wantsMyBatch && studentBatchNumber),
     );
 
     scoredResps.forEach(({ r, roleTitle, yearScope, activeAssigns }) => {
@@ -718,7 +829,7 @@ async function runPureRagChat({
     });
   }
 
-  // Score Faculty (respecting HOD privacy & NEVER revealing peer schedules to faculty callers or handled subjects)
+  // Score Faculty (respecting HOD privacy & never revealing handled subjects)
   if (includeFaculty) {
     const scoredFac = filterScoredSection(
       facultyRows.map((f) => {
@@ -726,18 +837,18 @@ async function runPureRagChat({
         const primary = `${String(f.full_name || '')} ${compactName} ${String(f.faculty_id || '')} ${String(f.faculty_alias || '')}${isHodFaculty(f) ? ' hod head of department' : ''}`;
         const secondary = `${String(f.designation || '')} ${String(f.cabin || '')} ${String(f.office_hours || '')}`;
         let score = 0;
-        if (wantsHodStatus && isHodFaculty(f) && entityTokens.length === 0) {
+        if (wantsHodStatus && isHodFaculty(f) && cleanEntityTokens.length === 0) {
           score = 40;
-        } else if (wantsListAll && wantsFaculty) {
-          score = 10;
+        } else if (wantsListAll && (wantsFaculty || wantsAvailability)) {
+          score = isHodFaculty(f) ? 0 : 10;
         } else {
-          score = scoreRagFields(primary, secondary, entityTokens, expandedEntityTokens, entityPhrase);
+          score = scoreRagFields(primary, secondary, cleanEntityTokens, expandedEntityTokens, cleanEntityPhrase);
           if (wantsHodStatus && isHodFaculty(f)) score += 25;
         }
         return { f, score };
       }),
       wantsListAll ? 6 : 3,
-      wantsListAll && wantsFaculty,
+      wantsListAll && (wantsFaculty || wantsAvailability),
     );
 
     let freePeriodsByFac = new Map<string, ReturnType<typeof buildFreePeriods>>();
@@ -909,6 +1020,146 @@ async function provisionAuthUsersViaEdge(
     return { results: parsed.results || [], warning: parsed.error };
   }
   return { results: parsed.results || [] };
+}
+
+async function syncFacultyActiveStatus(userIds: string[], emails: string[], active: boolean) {
+  const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
+  const uniqueEmails = Array.from(new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean)));
+  if (uniqueIds.length > 0) {
+    await supabase.from('faculty_profiles').update({ is_active: active }).in('user_id', uniqueIds);
+  }
+  if (uniqueEmails.length > 0) {
+    await supabase.from('faculty_profiles').update({ is_active: active }).in('email', uniqueEmails);
+  }
+}
+
+async function setProfilesActiveStatus(
+  targetIds: string[],
+  active: boolean,
+  singleMode: boolean,
+): Promise<Array<{ id: string; email?: string | null }>> {
+  const uniqueIds = Array.from(new Set(targetIds.map((v) => String(v).trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+
+  const updateRes = singleMode
+    ? await supabase
+        .from('profiles')
+        .update({ is_active: active })
+        .eq('id', uniqueIds[0])
+        .select('id, email')
+        .maybeSingle()
+    : await supabase
+        .from('profiles')
+        .update({ is_active: active })
+        .in('id', uniqueIds)
+        .select('id, email');
+
+  if (!updateRes.error) {
+    const rows = singleMode
+      ? updateRes.data
+        ? [updateRes.data as { id: string; email?: string | null }]
+        : []
+      : ((updateRes.data || []) as Array<{ id: string; email?: string | null }>);
+    if (rows.length > 0) {
+      await syncFacultyActiveStatus(
+        rows.map((r) => String(r.id)),
+        rows.map((r) => String(r.email || '')),
+        active,
+      );
+    }
+    return rows;
+  }
+
+  // Fallback if Supabase SELECT RLS on profiles blocks UPDATE ... RETURNING when is_active becomes false
+  // before migration 21_admin_profiles_select_rls.sql is applied.
+  if (/row-level security/i.test(updateRes.error.message)) {
+    const { data: existingRows } = await supabase
+      .from('profiles')
+      .select('id, email')
+      .in('id', uniqueIds);
+    const matched = (existingRows || []) as Array<{ id: string; email?: string | null }>;
+    if (matched.length > 0) {
+      const fallbackRes = singleMode
+        ? await supabase.from('profiles').update({ is_active: active }).eq('id', uniqueIds[0])
+        : await supabase.from('profiles').update({ is_active: active }).in('id', uniqueIds);
+      if (fallbackRes.error) {
+        throw new ApiError(fallbackRes.error.message, 400);
+      }
+      await syncFacultyActiveStatus(
+        matched.map((r) => String(r.id)),
+        matched.map((r) => String(r.email || '')),
+        active,
+      );
+      return matched;
+    }
+  }
+
+  throw new ApiError(updateRes.error.message, 400);
+}
+
+async function deleteUserAccounts(targetIds: string[]): Promise<{
+  count: number;
+  authDeleted: boolean;
+  warning?: string;
+}> {
+  const uniqueIds = Array.from(new Set(targetIds.map((id) => String(id).trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    throw new ApiError('No accounts selected to delete.', 400);
+  }
+
+  // Try Edge Function first so Auth user (auth.users) + DB records are deleted atomically
+  try {
+    const { data, error } = await supabase.functions.invoke('admin-create-users', {
+      body: { action: 'delete_users', user_ids: uniqueIds },
+    });
+    const parsed = (data || {}) as {
+      results?: Array<{ user_id: string; status: string; error?: string }>;
+      error?: string;
+    };
+    if (!error && !parsed.error && Array.isArray(parsed.results) && parsed.results.length > 0) {
+      const deletedCount = parsed.results.filter((r) => r.status === 'deleted').length;
+      if (deletedCount === uniqueIds.length) {
+        return { count: deletedCount, authDeleted: true };
+      }
+      const errMsg = parsed.results.find((r) => r.status === 'error')?.error;
+      if (errMsg && deletedCount === 0 && !/no users provided/i.test(errMsg)) {
+        throw new ApiError(errMsg, 400);
+      }
+    }
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    // Fallback below if Edge Function isn't updated or reachable
+  }
+
+  // Direct Admin RLS DB deletion fallback (removes faculty_profiles, student_profiles, and profiles)
+  const { data: targetProfiles } = await supabase
+    .from('profiles')
+    .select('id, email')
+    .in('id', uniqueIds);
+  const emails = (targetProfiles || []).map((p) => String(p.email || '').toLowerCase()).filter(Boolean);
+
+  await supabase.from('faculty_profiles').delete().in('user_id', uniqueIds);
+  if (emails.length > 0) {
+    await supabase.from('faculty_profiles').delete().in('email', emails);
+  }
+  await supabase.from('student_profiles').delete().in('user_id', uniqueIds);
+
+  const { data: deletedRows, error: profDelErr } = await supabase
+    .from('profiles')
+    .delete()
+    .in('id', uniqueIds)
+    .select('id');
+
+  if (profDelErr) throw new ApiError(profDelErr.message, 400);
+  if (!deletedRows || deletedRows.length === 0) {
+    throw new ApiError('No matching account records were deleted (check admin permissions).', 403);
+  }
+
+  return {
+    count: deletedRows.length,
+    authDeleted: false,
+    warning: 'Account removed from Campus Connect directory. Re-deploy admin-create-users Edge Function in Supabase Dashboard to also purge old auth.users entries.',
+  };
 }
 
 function resolveStudentBatchInfo(classCodeLike: unknown, fallbackYear?: unknown) {
@@ -4491,7 +4742,7 @@ export const api = {
       return { user_id: item.user_id, email: targetEmail, status: item.status } as unknown as T;
     }
 
-    // 15. Admin bulk deactivate selected user accounts (/app/admin)
+    // 15. Admin bulk deactivate / activate / delete selected user accounts (/app/admin)
     if (route === '/users/bulk-deactivate') {
       const user = await getCurrentUserProfile();
       if (!user || user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
@@ -4499,16 +4750,29 @@ export const api = {
       const { user_ids } = (body as { user_ids?: string[] }) || {};
       const targetIds = Array.from(new Set((user_ids || []).map(String))).filter((id) => id && id !== user.id);
       if (targetIds.length === 0) {
-        throw new ApiError('Select at least one other active account to deactivate.', 400);
+        throw new ApiError('Select at least one other account to deactivate.', 400);
       }
 
-      const { error } = await supabase
-        .from('profiles')
-        .update({ is_active: false })
-        .in('id', targetIds);
-      if (error) throw new ApiError(error.message, 400);
+      const updatedRows = await setProfilesActiveStatus(targetIds, false, false);
+      if (updatedRows.length === 0) {
+        throw new ApiError('Unable to deactivate selected accounts (permission denied or rows missing).', 403);
+      }
 
-      return { count: targetIds.length } as unknown as T;
+      return { count: updatedRows.length } as unknown as T;
+    }
+
+    if (route === '/users/bulk-delete') {
+      const user = await getCurrentUserProfile();
+      if (!user || user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
+
+      const { user_ids } = (body as { user_ids?: string[] }) || {};
+      const targetIds = Array.from(new Set((user_ids || []).map(String))).filter((id) => id && id !== user.id);
+      if (targetIds.length === 0) {
+        throw new ApiError('Select at least one other account to delete.', 400);
+      }
+
+      const res = await deleteUserAccounts(targetIds);
+      return res as unknown as T;
     }
 
     // 16. Admin resets an existing user's Auth password via admin-create-users Edge Function
@@ -4894,14 +5158,25 @@ export const api = {
       return updatedDoc as unknown as T;
     }
 
-    // 4. Toggle User Active
+    // 4. Toggle User Active (Admin only, syncs linked faculty_profiles.is_active)
     if (route.startsWith('/users/') && route.endsWith('/active')) {
+      const user = await getCurrentUserProfile();
+      if (!user || user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
+
       const id = route.split('/')[2];
+      if (!id) throw new ApiError('User ID is required', 400);
       const params = new URLSearchParams(path.split('?')[1] || '');
       const active = params.get('active') === 'true';
 
-      const { error } = await supabase.from('profiles').update({ is_active: active }).eq('id', id);
-      if (error) throw new ApiError(error.message, 400);
+      if (!active && id === user.id) {
+        throw new ApiError('You cannot deactivate your own admin account.', 400);
+      }
+
+      const updatedRows = await setProfilesActiveStatus([id], active, true);
+      if (updatedRows.length === 0) {
+        throw new ApiError('Account not found or update not permitted.', 403);
+      }
+
       return { id, is_active: active } as unknown as T;
     }
 
@@ -4947,6 +5222,19 @@ export const api = {
       }
 
       return { id, deleted: true } as unknown as T;
+    }
+
+    // 3. Delete User Account (Admin only)
+    if (route.startsWith('/users/')) {
+      if (user.role !== 'admin') throw new ApiError('Admin authorization required', 403);
+      const id = route.replace('/users/', '');
+      if (!id) throw new ApiError('User ID is required', 400);
+      if (id === user.id) {
+        throw new ApiError('You cannot delete your own admin account.', 400);
+      }
+
+      const res = await deleteUserAccounts([id]);
+      return { id, deleted: true, ...res } as unknown as T;
     }
 
     throw new ApiError(`Endpoint DELETE ${path} not implemented`, 404);

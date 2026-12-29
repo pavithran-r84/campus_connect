@@ -1,5 +1,5 @@
 import { FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import { Link, Navigate, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, NavLink, Route, Routes, useParams, useSearchParams } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import { api, ApiError, displayValue, RecordItem, recordsFrom, recordTitle, resolveLoginEmail, User } from './api';
 import {
@@ -190,7 +190,6 @@ function getNavItems(role: User['role']) {
       { label: 'Faculty availability', to: '/app/faculty-availability', icon: '⏱' },
       { label: 'Documents', to: '/app/documents', icon: '▧' },
       { label: 'Procedures', to: '/app/procedures', icon: '✳' },
-      { label: 'Search', to: '/app/search', icon: '⌕' },
       { label: 'Profile', to: '/app/profile', icon: '◉' },
     ];
   }
@@ -203,7 +202,6 @@ function getNavItems(role: User['role']) {
       { label: 'Availability', to: '/app/availability', icon: '⏱' },
       { label: 'Procedures', to: '/app/procedures', icon: '✳' },
       { label: 'Documents', to: '/app/documents', icon: '▧' },
-      { label: 'Search', to: '/app/search', icon: '⌕' },
     ];
   }
   if (role === 'hod') {
@@ -340,8 +338,8 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => Promise<void> }
           {(user.role === 'student' || user.role === 'faculty') && (
             <div className="sidebar-help">
               <span className="help-symbol">?</span>
-              <span><b>Need assistance?</b><small>Search CSE records</small></span>
-              <Link to="/app/search?assistant=1" aria-label="Open assistant">→</Link>
+              <span><b>Need assistance?</b><small>Ask Campus Assistant</small></span>
+              <Link to="/app?assistant=1" aria-label="Open assistant">→</Link>
             </div>
           )}
           <div className="sidebar-version">CAMPUS CONNECT <span>•</span> CSE DEPARTMENT</div>
@@ -524,11 +522,235 @@ function PageHeading({ eyebrow, title, description, action }: { eyebrow: string;
 }
 
 // --------------------------------------------------------------------
+// FLOATING CAMPUS ASSISTANT CHATBOT (Overview Page Only: Student & Faculty)
+// --------------------------------------------------------------------
+function CampusAssistantWidget({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+}) {
+  type ChatMessage = {
+    id: string;
+    role: 'assistant' | 'user';
+    text: string;
+    sources?: RecordItem[];
+    error?: boolean;
+  };
+
+  const welcomeMessage: ChatMessage = {
+    id: 'welcome',
+    role: 'assistant',
+    text: 'Hi! Ask me about CSE faculty cabins, batch coordinators, official procedures, or documents. Answers use verified department records.',
+  };
+
+  const [question, setQuestion] = useState('');
+  const [messages, setMessages] = useState<ChatMessage[]>([welcomeMessage]);
+  const [chatBusy, setChatBusy] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
+    }
+  }, [open, messages, chatBusy]);
+
+  const sendChatMessage = async (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed || chatBusy) return;
+
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'user',
+      text: trimmed,
+    };
+
+    setMessages((prev) => [...prev, userMsg]);
+    setQuestion('');
+    setChatBusy(true);
+
+    try {
+      const res = await api.post<Record<string, unknown>>('/chat', { question: trimmed });
+      const answerText = typeof res.answer === 'string' ? res.answer : 'No direct answer available.';
+      const msgSources = recordsFrom(res.sources);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `assistant-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'assistant',
+          text: answerText,
+          sources: msgSources,
+        },
+      ]);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `error-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'assistant',
+          text: err instanceof Error ? err.message : 'Assistant unavailable.',
+          error: true,
+        },
+      ]);
+    } finally {
+      setChatBusy(false);
+    }
+  };
+
+  const ask = async (e: FormEvent) => {
+    e.preventDefault();
+    await sendChatMessage(question);
+  };
+
+  const handleChatKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void sendChatMessage(question);
+    }
+  };
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        className="chat-fab-btn"
+        aria-label="Campus Assistant"
+        title="Campus Assistant"
+        onClick={() => onOpenChange(true)}
+      >
+        <span aria-hidden="true">✳</span> Ask
+      </button>
+    );
+  }
+
+  return (
+    <section
+      className="chat-floating-window"
+      role="dialog"
+      aria-label="Campus Assistant Chat"
+    >
+      <header className="chat-window-header">
+        <div className="chat-window-header-left">
+          <span className="chat-window-badge" aria-hidden="true">✳</span>
+          <div>
+            <h2 className="chat-window-title">Campus Assistant</h2>
+            <div className="chat-window-status">
+              <span className="status-dot" /> Verified CSE records
+            </div>
+          </div>
+        </div>
+        <div className="chat-header-actions">
+          {messages.length > 1 && (
+            <button
+              type="button"
+              className="chat-header-btn"
+              onClick={() => setMessages([welcomeMessage])}
+            >
+              Clear
+            </button>
+          )}
+          <button
+            type="button"
+            className="chat-header-btn"
+            aria-label="Close Campus Assistant"
+            onClick={() => onOpenChange(false)}
+          >
+            ✕
+          </button>
+        </div>
+      </header>
+
+      <div className="chat-messages">
+        {messages.map((m) => (
+          <div key={m.id} className={`chat-bubble-row ${m.role}`}>
+            <div className={`chat-bubble ${m.role}${m.error ? ' error' : ''}`}>
+              <p style={{ margin: 0 }}>{m.text}</p>
+              {m.sources && m.sources.length > 0 && (
+                <div className="assistant-sources">
+                  <b>Sources consulted:</b>
+                  {m.sources.map((s, idx) => <span key={idx}>• {String(s.title)}</span>)}
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
+
+        {messages.length === 1 && !chatBusy && (
+          <div className="chat-quick-prompts">
+            {[
+              'Who is the 2024 batch coordinator?',
+              'Where can I submit a leave letter?',
+              'List faculty cabin locations',
+            ].map((sample) => (
+              <button
+                key={sample}
+                type="button"
+                className="chat-quick-chip"
+                onClick={() => void sendChatMessage(sample)}
+              >
+                {sample}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {chatBusy && (
+          <div className="chat-bubble-row assistant">
+            <div className="chat-bubble assistant">
+              <span className="muted">Thinking…</span>
+            </div>
+          </div>
+        )}
+        <div ref={messagesEndRef} />
+      </div>
+
+      <form className="chat-input-bar" onSubmit={ask}>
+        <textarea
+          id="question"
+          rows={1}
+          aria-label="Ask Campus Assistant"
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          onKeyDown={handleChatKeyDown}
+          placeholder="Ask about faculty, cabins, procedures..."
+          required
+        />
+        <button
+          type="submit"
+          className="button button-primary"
+          disabled={chatBusy || !question.trim()}
+        >
+          Send <span>→</span>
+        </button>
+      </form>
+    </section>
+  );
+}
+
+// --------------------------------------------------------------------
 // SECTION A: OVERVIEW PAGE (All roles)
 // --------------------------------------------------------------------
 function OverviewPage({ user }: { user: User }) {
-  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [searchQuery, setSearchQuery] = useState('');
+  const [submittedQuery, setSubmittedQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<LoadState<RecordItem[]>>({ loading: false, error: '', data: [] });
+  const [searchPanelOpen, setSearchPanelOpen] = useState(false);
+  const [searchCategory, setSearchCategory] = useState<'all' | 'faculty' | 'procedure' | 'document' | 'student'>('all');
+  const [activeResultIndex, setActiveResultIndex] = useState(-1);
+  const [selectedProcedure, setSelectedProcedure] = useState<RecordItem | null>(null);
+  const {
+    selectedFaculty,
+    setSelectedFaculty,
+    loadingFaculty,
+    facultyError,
+    openFacultyProfile,
+  } = useFacultyProfileModal(user.role === 'faculty');
+  const searchSeqRef = useRef(0);
+  const debounceTimerRef = useRef<number | null>(null);
+
+  const [chatOpen, setChatOpen] = useState(() => searchParams.get('assistant') === '1');
   const [counts, setCounts] = useState<{
     active_faculty: number;
     active_students: number;
@@ -537,6 +759,153 @@ function OverviewPage({ user }: { user: User }) {
     active_documents: number;
   } | null>(null);
   const [error, setError] = useState('');
+
+  const canUseOverviewSearch = user.role === 'student' || user.role === 'faculty';
+
+  const executeSearch = useCallback(async (rawQuery: string) => {
+    const trimmed = rawQuery.trim();
+    if (!trimmed) {
+      searchSeqRef.current += 1;
+      setSubmittedQuery('');
+      setSearchPanelOpen(false);
+      setSearchResults({ loading: false, error: '', data: [] });
+      setActiveResultIndex(-1);
+      return;
+    }
+
+    const reqId = ++searchSeqRef.current;
+    setSubmittedQuery(trimmed);
+    setSearchPanelOpen(true);
+    setSearchResults((prev) => ({ ...prev, loading: true, error: '' }));
+
+    try {
+      const val = await api.get<unknown>(`/search?q=${encodeURIComponent(trimmed)}`);
+      if (reqId !== searchSeqRef.current) return;
+      setSearchResults({ loading: false, error: '', data: recordsFrom(val) });
+      setActiveResultIndex(-1);
+    } catch (err) {
+      if (reqId !== searchSeqRef.current) return;
+      setSearchResults({
+        loading: false,
+        error: err instanceof Error ? err.message : 'Search failed.',
+        data: [],
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!canUseOverviewSearch) return;
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      searchSeqRef.current += 1;
+      setSubmittedQuery('');
+      setSearchResults({ loading: false, error: '', data: [] });
+      setSearchCategory('all');
+      setActiveResultIndex(-1);
+      return;
+    }
+
+    if (trimmed.length >= 2) {
+      debounceTimerRef.current = window.setTimeout(() => {
+        debounceTimerRef.current = null;
+        void executeSearch(trimmed);
+      }, 220);
+    }
+
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [canUseOverviewSearch, searchQuery, executeSearch]);
+
+  const clearOverviewSearch = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    searchSeqRef.current += 1;
+    setSearchQuery('');
+    setSubmittedQuery('');
+    setSearchPanelOpen(false);
+    setSearchCategory('all');
+    setActiveResultIndex(-1);
+    setSearchResults({ loading: false, error: '', data: [] });
+  }, []);
+
+  const handleSearchSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    void executeSearch(searchQuery);
+  };
+
+  const searchCountByType = {
+    all: searchResults.data.length,
+    faculty: searchResults.data.filter((r) => r.type === 'faculty').length,
+    procedure: searchResults.data.filter((r) => r.type === 'procedure').length,
+    document: searchResults.data.filter((r) => r.type === 'document').length,
+    student: searchResults.data.filter((r) => r.type === 'student').length,
+  };
+
+  const filteredSearchResults =
+    searchCategory === 'all'
+      ? searchResults.data
+      : searchResults.data.filter((r) => r.type === searchCategory);
+
+  const triggerSearchResultAction = (r: RecordItem) => {
+    if (r.type === 'faculty') {
+      void openFacultyProfile(String(r.faculty_id || r.id));
+    } else if (r.type === 'procedure') {
+      setSelectedProcedure(r);
+    } else if (r.type === 'document' && r.storage_path) {
+      void api.downloadDocument(
+        String(r.storage_path),
+        String(r.original_filename || r.title || 'document.pdf'),
+        typeof r.mime_type === 'string' ? r.mime_type : undefined,
+      );
+    }
+  };
+
+  const handleSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown' && filteredSearchResults.length > 0) {
+      e.preventDefault();
+      setSearchPanelOpen(true);
+      setActiveResultIndex((idx) => (idx + 1) % filteredSearchResults.length);
+    } else if (e.key === 'ArrowUp' && filteredSearchResults.length > 0) {
+      e.preventDefault();
+      setSearchPanelOpen(true);
+      setActiveResultIndex((idx) => (idx <= 0 ? filteredSearchResults.length - 1 : idx - 1));
+    } else if (e.key === 'Escape') {
+      clearOverviewSearch();
+    } else if (e.key === 'Enter' && searchPanelOpen && activeResultIndex >= 0 && filteredSearchResults[activeResultIndex]) {
+      e.preventDefault();
+      triggerSearchResultAction(filteredSearchResults[activeResultIndex]);
+    }
+  };
+
+  useEffect(() => {
+    if (searchParams.get('assistant') === '1') {
+      setChatOpen(true);
+    }
+  }, [searchParams]);
+
+  const handleChatToggle = (next: boolean) => {
+    setChatOpen(next);
+    if (!next && searchParams.has('assistant')) {
+      const updated = new URLSearchParams(searchParams);
+      updated.delete('assistant');
+      setSearchParams(updated, { replace: true });
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -557,105 +926,290 @@ function OverviewPage({ user }: { user: User }) {
   }, []);
 
   const firstName = user.display_name?.split(' ')[0] || 'there';
+  const isSearchCanvasActive = canUseOverviewSearch && searchPanelOpen;
+  const hasActiveSearchContent = Boolean(submittedQuery || searchResults.loading || searchResults.error);
 
   return (
     <>
-      <PageHeading
-        eyebrow="KARE · COMPUTER SCIENCE & ENGINEERING"
-        title={`Welcome, ${firstName}.`}
-        description="CSE Department centralized information, verified schedules, and official procedures."
-      />
-
-      {(user.role === 'student' || user.role === 'faculty') && (
-        <form className="dashboard-search" onSubmit={(e) => { e.preventDefault(); if (searchQuery.trim()) navigate(`/app/search?q=${encodeURIComponent(searchQuery.trim())}`); }}>
-          <input
-            aria-label="Search departmental information"
-            placeholder="Search faculty, in-charges, procedures, or documents..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-          <button className="button button-primary" disabled={!searchQuery.trim()}>Search <span>⌕</span></button>
-        </form>
+      {!isSearchCanvasActive && (
+        <PageHeading
+          eyebrow="KARE · COMPUTER SCIENCE & ENGINEERING"
+          title={`Welcome, ${firstName}.`}
+          description="CSE Department centralized information, verified schedules, and official procedures."
+        />
       )}
 
-      <section className="welcome-card">
-        <div>
-          <p className="eyebrow">CAMPUS CONNECT · CSE</p>
-          <h2>Department information.<br /><em>All in one place.</em></h2>
-          <p>Explore verified faculty profiles, departmental procedures, documents, and real-time availability.</p>
-          {(user.role === 'student' || user.role === 'faculty') && (
-            <Link to="/app/search?assistant=1" className="button button-light">Ask Campus Connect <span>→</span></Link>
+      {canUseOverviewSearch && (
+        <div className="dashboard-search-wrap">
+          <form className="dashboard-search" onSubmit={handleSearchSubmit}>
+            <input
+              aria-label="Search departmental information"
+              placeholder="Search faculty, in-charges, procedures, or documents..."
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchPanelOpen(true);
+                setSearchQuery(e.target.value);
+              }}
+              onFocus={() => setSearchPanelOpen(true)}
+              onClick={() => setSearchPanelOpen(true)}
+              onKeyDown={handleSearchKeyDown}
+            />
+            {(searchQuery || searchPanelOpen) && (
+              <button
+                type="button"
+                className="search-clear-btn"
+                aria-label="Clear search"
+                onClick={clearOverviewSearch}
+              >
+                ✕
+              </button>
+            )}
+            <button className="button button-primary" disabled={!searchQuery.trim()}>
+              {searchResults.loading ? 'Searching…' : <>Search <span>⌕</span></>}
+            </button>
+          </form>
+
+          {isSearchCanvasActive && !hasActiveSearchContent && (
+            <div className="search-blank-canvas" aria-label="Blank search canvas" />
+          )}
+
+          {isSearchCanvasActive && hasActiveSearchContent && (
+            <section className="search-engine-panel" aria-label="Search results">
+              <div className="search-engine-toolbar">
+                <div className="search-filter-chips" role="tablist" aria-label="Filter search results">
+                  {(['all', 'faculty', 'procedure', 'document', ...(user.role === 'faculty' ? ['student'] : [])] as const).map((cat) => {
+                    const labelMap: Record<string, string> = {
+                      all: 'All',
+                      faculty: 'Faculty',
+                      procedure: 'Procedures',
+                      document: 'Documents',
+                      student: 'Students',
+                    };
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        role="tab"
+                        aria-selected={searchCategory === cat}
+                        className={`search-filter-chip ${searchCategory === cat ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setSearchCategory(cat as typeof searchCategory);
+                          setActiveResultIndex(-1);
+                        }}
+                      >
+                        {labelMap[cat]} ({searchCountByType[cat as keyof typeof searchCountByType]})
+                      </button>
+                    );
+                  })}
+                </div>
+                <button type="button" className="text-button" onClick={clearOverviewSearch}>
+                  Clear results ✕
+                </button>
+              </div>
+
+              {facultyError && (
+                <div className="alert alert-error" role="alert" style={{ margin: '10px 14px 0' }}>
+                  {facultyError}
+                </div>
+              )}
+              {loadingFaculty && (
+                <div style={{ padding: '10px 14px' }}>
+                  <LoadingState label="Loading faculty profile and availability…" />
+                </div>
+              )}
+
+              {searchResults.loading ? (
+                <div style={{ padding: 14 }}>
+                  <LoadingState label={`Searching CSE records for “${submittedQuery}”…`} />
+                </div>
+              ) : searchResults.error ? (
+                <div style={{ padding: 14 }}>
+                  <InlineError message={searchResults.error} />
+                </div>
+              ) : filteredSearchResults.length === 0 ? (
+                <div style={{ padding: 18 }}>
+                  <EmptyState
+                    title="No verified matches found"
+                    message={`No ${searchCategory === 'all' ? '' : `${searchCategory} `}results found for “${submittedQuery}”. Try a faculty name, subject, role, procedure, or document title.`}
+                  />
+                </div>
+              ) : (
+                <div className="search-engine-list" role="listbox" aria-label="Matching campus records">
+                  {filteredSearchResults.map((r, i) => (
+                    <div
+                      key={`${String(r.type)}-${String(r.id ?? i)}`}
+                      role="option"
+                      aria-selected={i === activeResultIndex}
+                      className={`search-engine-item ${i === activeResultIndex ? 'is-active' : ''}`}
+                      onMouseEnter={() => setActiveResultIndex(i)}
+                      onClick={() => triggerSearchResultAction(r)}
+                    >
+                      <div className="search-engine-item-main">
+                        <span className="quick-icon">⌕</span>
+                        <div className="search-engine-item-text">
+                          <p className="eyebrow" style={{ margin: 0 }}>{String(r.type ?? 'Record').toUpperCase()}</p>
+                          <h3>{highlightSearchMatch(recordTitle(r), submittedQuery)}</h3>
+                          <p>{highlightSearchMatch(String(r.detail ?? ''), submittedQuery)}</p>
+                        </div>
+                      </div>
+                      <div className="search-engine-actions" onClick={(e) => e.stopPropagation()}>
+                        {r.type === 'faculty' && (
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => void openFacultyProfile(String(r.faculty_id || r.id))}
+                          >
+                            {user.role === 'faculty' ? 'View Profile →' : 'View Profile & Availability →'}
+                          </button>
+                        )}
+                        {r.type === 'procedure' && (
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => setSelectedProcedure(r)}
+                          >
+                            View Details →
+                          </button>
+                        )}
+                        {r.type === 'document' && r.storage_path ? (
+                          <>
+                            <button
+                              type="button"
+                              className="text-button"
+                              onClick={() =>
+                                void api.openDocument(
+                                  String(r.storage_path),
+                                  String(r.original_filename || r.title || 'document.pdf'),
+                                  typeof r.mime_type === 'string' ? r.mime_type : undefined,
+                                )
+                              }
+                            >
+                              View ↗
+                            </button>
+                            <button
+                              type="button"
+                              className="text-button"
+                              onClick={() =>
+                                void api.downloadDocument(
+                                  String(r.storage_path),
+                                  String(r.original_filename || r.title || 'document.pdf'),
+                                  typeof r.mime_type === 'string' ? r.mime_type : undefined,
+                                )
+                              }
+                            >
+                              Download ↓
+                            </button>
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           )}
         </div>
-        <div className="welcome-graphic" aria-hidden="true">
-          <span className="graphic-ring ring-a" />
-          <span className="graphic-ring ring-b" />
-          <span className="graphic-center">✳</span>
-          <span className="graphic-star">✦</span>
-        </div>
-      </section>
+      )}
 
-      <section className="section-block">
-        <div className="section-title-row">
-          <div>
-            <p className="eyebrow">DEPARTMENT OVERVIEW</p>
-            <h2>Department strength & verified records</h2>
-          </div>
-          <span className="live-label">LIVE DATA</span>
-        </div>
+      {!isSearchCanvasActive && (
+        <>
+          <section className="welcome-card">
+            <div>
+              <p className="eyebrow">CAMPUS CONNECT · CSE</p>
+              <h2>Department information.<br /><em>All in one place.</em></h2>
+              <p>Explore verified faculty profiles, departmental procedures, documents, and real-time availability.</p>
+              {(user.role === 'student' || user.role === 'faculty') && (
+                <button
+                  type="button"
+                  className="button button-light"
+                  onClick={() => handleChatToggle(true)}
+                >
+                  Ask Campus Assistant <span>→</span>
+                </button>
+              )}
+            </div>
+            <div className="welcome-graphic" aria-hidden="true">
+              <span className="graphic-ring ring-a" />
+              <span className="graphic-ring ring-b" />
+              <span className="graphic-center">✳</span>
+              <span className="graphic-star">✦</span>
+            </div>
+          </section>
 
-        {error ? (
-          <InlineError message={`Couldn't load department metrics: ${error}`} />
-        ) : !counts ? (
-          <LoadingState label="Loading department data…" />
-        ) : (
-          <div className="metric-grid">
-            <MetricCard
-              icon="◉"
-              label="Department staff"
-              count={counts.active_faculty}
-              href={user.role === 'admin' ? '/app/admin-directory?tab=faculty' : user.role === 'hod' ? '/app/in-charges' : undefined}
-            />
-            <MetricCard
-              icon="🎓"
-              label={
-                user.role === 'student' && counts.student_class_code
-                  ? `Enrolled students (${counts.student_class_code})`
-                  : 'Enrolled students'
-              }
-              count={counts.active_students}
-              href={user.role === 'admin' ? '/app/admin-directory?tab=students' : user.role === 'hod' ? '/app/staff-students' : undefined}
-            />
-            <MetricCard icon="✳" label="Official procedures" count={counts.active_procedures} href="/app/procedures" />
-            <MetricCard icon="▧" label="Department documents" count={counts.active_documents} href="/app/documents" />
-          </div>
-        )}
-      </section>
+          <section className="section-block">
+            <div className="section-title-row">
+              <div>
+                <p className="eyebrow">DEPARTMENT OVERVIEW</p>
+                <h2>Department strength & verified records</h2>
+              </div>
+              <span className="live-label">LIVE DATA</span>
+            </div>
 
-      {/* Role specific quick links */}
-      <section className="quick-links">
-        {user.role === 'student' && (
-          <>
-            <Link to="/app/my-faculty"><span className="quick-icon">◉</span><span><b>My class faculty</b><small>View teachers, free periods, and availability</small></span><span className="quick-arrow">→</span></Link>
-            <Link to="/app/in-charges"><span className="quick-icon quick-blue">▤</span><span><b>Batch coordinators & in-charges</b><small>Find assigned faculty coordinators</small></span><span className="quick-arrow">→</span></Link>
-            <Link to="/app/procedures"><span className="quick-icon quick-cyan">✳</span><span><b>Official procedures</b><small>Step-by-step guidance for certificates & leaves</small></span><span className="quick-arrow">→</span></Link>
-          </>
-        )}
-        {user.role === 'faculty' && (
-          <>
-            <Link to="/app/timetable"><span className="quick-icon">▦</span><span><b>My weekly timetable</b><small>Check scheduled classes and mark availability</small></span><span className="quick-arrow">→</span></Link>
-            <Link to="/app/profile"><span className="quick-icon quick-blue">◉</span><span><b>My profile & cabin</b><small>Update cabin, phone, and office hours</small></span><span className="quick-arrow">→</span></Link>
-            <Link to="/app/documents"><span className="quick-icon quick-cyan">▧</span><span><b>Download forms & documents</b><small>Access official departmental documents</small></span><span className="quick-arrow">→</span></Link>
-          </>
-        )}
-        {(user.role === 'hod' || user.role === 'admin') && (
-          <>
-            <Link to="/app/staff-students"><span className="quick-icon">▦</span><span><b>Staff & students view</b><small>Breakdown by designation and academic year</small></span><span className="quick-arrow">→</span></Link>
-            <Link to="/app/year-in-charges"><span className="quick-icon quick-blue">▤</span><span><b>Faculty in-charges</b><small>Assign batch coordinators & custom roles</small></span><span className="quick-arrow">→</span></Link>
-            <Link to="/app/manage-resources"><span className="quick-icon quick-cyan">✳</span><span><b>Manage procedures & documents</b><small>Add, update, or publish official records</small></span><span className="quick-arrow">→</span></Link>
-          </>
-        )}
-      </section>
+            {error ? (
+              <InlineError message={`Couldn't load department metrics: ${error}`} />
+            ) : !counts ? (
+              <LoadingState label="Loading department data…" />
+            ) : (
+              <div className="metric-grid">
+                <MetricCard
+                  icon="◉"
+                  label="Department staff"
+                  count={counts.active_faculty}
+                  href={user.role === 'admin' ? '/app/admin-directory?tab=faculty' : user.role === 'hod' ? '/app/in-charges' : undefined}
+                />
+                <MetricCard
+                  icon="🎓"
+                  label={
+                    user.role === 'student' && counts.student_class_code
+                      ? `Enrolled students (${counts.student_class_code})`
+                      : 'Enrolled students'
+                  }
+                  count={counts.active_students}
+                  href={user.role === 'admin' ? '/app/admin-directory?tab=students' : user.role === 'hod' ? '/app/staff-students' : undefined}
+                />
+                <MetricCard icon="✳" label="Official procedures" count={counts.active_procedures} href="/app/procedures" />
+                <MetricCard icon="▧" label="Department documents" count={counts.active_documents} href="/app/documents" />
+              </div>
+            )}
+          </section>
+
+          {/* Role specific quick links */}
+          <section className="quick-links">
+            {user.role === 'student' && (
+              <>
+                <Link to="/app/my-faculty"><span className="quick-icon">◉</span><span><b>My class faculty</b><small>View teachers, free periods, and availability</small></span><span className="quick-arrow">→</span></Link>
+                <Link to="/app/in-charges"><span className="quick-icon quick-blue">▤</span><span><b>Batch coordinators & in-charges</b><small>Find assigned faculty coordinators</small></span><span className="quick-arrow">→</span></Link>
+                <Link to="/app/procedures"><span className="quick-icon quick-cyan">✳</span><span><b>Official procedures</b><small>Step-by-step guidance for certificates & leaves</small></span><span className="quick-arrow">→</span></Link>
+              </>
+            )}
+            {user.role === 'faculty' && (
+              <>
+                <Link to="/app/timetable"><span className="quick-icon">▦</span><span><b>My weekly timetable</b><small>Check scheduled classes and mark availability</small></span><span className="quick-arrow">→</span></Link>
+                <Link to="/app/profile"><span className="quick-icon quick-blue">◉</span><span><b>My profile & cabin</b><small>Update cabin, phone, and office hours</small></span><span className="quick-arrow">→</span></Link>
+                <Link to="/app/documents"><span className="quick-icon quick-cyan">▧</span><span><b>Download forms & documents</b><small>Access official departmental documents</small></span><span className="quick-arrow">→</span></Link>
+              </>
+            )}
+            {(user.role === 'hod' || user.role === 'admin') && (
+              <>
+                <Link to="/app/staff-students"><span className="quick-icon">▦</span><span><b>Staff & students view</b><small>Breakdown by designation and academic year</small></span><span className="quick-arrow">→</span></Link>
+                <Link to="/app/year-in-charges"><span className="quick-icon quick-blue">▤</span><span><b>Faculty in-charges</b><small>Assign batch coordinators & custom roles</small></span><span className="quick-arrow">→</span></Link>
+                <Link to="/app/manage-resources"><span className="quick-icon quick-cyan">✳</span><span><b>Manage procedures & documents</b><small>Add, update, or publish official records</small></span><span className="quick-arrow">→</span></Link>
+              </>
+            )}
+          </section>
+        </>
+      )}
+
+      {(user.role === 'student' || user.role === 'faculty') && (
+        <CampusAssistantWidget open={chatOpen} onOpenChange={handleChatToggle} />
+      )}
+
+      <FacultyPublicProfileModal
+        faculty={selectedFaculty}
+        onClose={() => setSelectedFaculty(null)}
+        hideAvailability={user.role === 'faculty'}
+      />
+      <ProcedureDetailModal procedure={selectedProcedure} onClose={() => setSelectedProcedure(null)} />
     </>
   );
 }
@@ -983,69 +1537,7 @@ function StudentFacultyAvailabilityPage() {
                     </button>
                   </div>
 
-                  {freePeriods.length === 0 ? (
-                    <EmptyState icon="⏱" title="No free periods recorded" message="No free timetable slots are currently recorded for this faculty member." />
-                  ) : (
-                    <div className="timetable-grid-wrap">
-                      <table className="timetable-grid-table">
-                        <thead>
-                          <tr>
-                            <th>Day</th>
-                            {PERIOD_SLOTS.map((slot) => (
-                              <th key={slot.period}>
-                                Period {slot.period}
-                                <small style={{ display: 'block', fontWeight: 400, color: 'var(--muted)' }}>
-                                  {slot.start}-{slot.end}
-                                </small>
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {SCHEDULE_DAYS.map((dayCfg) => (
-                            <tr key={dayCfg.day_of_week}>
-                              <td>{dayCfg.name}</td>
-                              {PERIOD_SLOTS.map((slot) => {
-                                const freeSlot = freePeriods.find(
-                                  (fp) =>
-                                    (Number(fp.day_of_week) === dayCfg.day_of_week || String(fp.day) === dayCfg.name) &&
-                                    Number(fp.period) === slot.period,
-                                );
-                                if (!freeSlot) {
-                                  return (
-                                    <td key={slot.period}>
-                                      <div className="slot-card" style={{ opacity: 0.55 }}>
-                                        <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>In Class</span>
-                                      </div>
-                                    </td>
-                                  );
-                                }
-                                const isAvailable = freeSlot.status === 'Open';
-                                const isBusy = freeSlot.status === 'Busy';
-                                return (
-                                  <td key={slot.period}>
-                                    <div className="slot-card slot-free">
-                                      <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>FREE PERIOD</span>
-                                      <div style={{ marginTop: 4 }}>
-                                        <span className={isAvailable ? 'badge-open' : isBusy ? 'badge-busy' : 'badge-neutral'}>
-                                          {String(freeSlot.status)}
-                                        </span>
-                                      </div>
-                                      {freeSlot.note ? (
-                                        <small style={{ display: 'block', marginTop: 4, color: 'var(--text-secondary)' }}>
-                                          {String(freeSlot.note)}
-                                        </small>
-                                      ) : null}
-                                    </div>
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
+                  <FreePeriodsTimetableChart freePeriods={freePeriods} />
                 </>
               );
             })()}
@@ -1182,8 +1674,362 @@ function FacultyInChargesPage() {
 // --------------------------------------------------------------------
 // SECTION B6: PROCEDURES PAGE
 // --------------------------------------------------------------------
+function ProcedureDetailModal({
+  procedure,
+  onClose,
+}: {
+  procedure: RecordItem | null;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    if (!procedure) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [procedure, onClose]);
+
+  if (!procedure) return null;
+
+  const steps = Array.isArray(procedure.steps) ? (procedure.steps as string[]) : [];
+  const docs = Array.isArray(procedure.required_documents) ? (procedure.required_documents as string[]) : [];
+  const fac = (Array.isArray(procedure.responsible_faculty)
+    ? procedure.responsible_faculty[0]
+    : procedure.responsible_faculty) as RecordItem | undefined;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${String(procedure.title || 'Procedure')} Details`}
+        className="modal-dialog"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ marginBottom: 12 }}>
+          <span className="badge" style={{ marginBottom: 6, display: 'inline-block' }}>
+            {String(procedure.category || 'Procedure')}
+          </span>
+          <h2 style={{ margin: '4px 0 0' }}>{String(procedure.title || 'Official Procedure')}</h2>
+        </div>
+
+        {procedure.description ? (
+          <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>
+            {String(procedure.description)}
+          </p>
+        ) : null}
+
+        {steps.length > 0 ? (
+          <div style={{ marginTop: 14 }}>
+            <h3 style={{ margin: '0 0 8px', fontSize: 14 }}>Step-by-step instructions</h3>
+            <ol className="steps-list">
+              {steps.map((st, i) => (
+                <li key={i}>{String(st)}</li>
+              ))}
+            </ol>
+          </div>
+        ) : (
+          <p className="muted" style={{ fontSize: 13, marginTop: 12 }}>
+            No individual steps listed. Contact the office below for assistance.
+          </p>
+        )}
+
+        <div
+          style={{
+            marginTop: 16,
+            padding: '12px 14px',
+            borderRadius: 8,
+            background: 'var(--bg-secondary)',
+            border: '1px solid var(--border)',
+          }}
+        >
+          <p className="eyebrow" style={{ margin: '0 0 4px' }}>WHO TO APPROACH</p>
+          {fac ? (
+            <>
+              <div>
+                <b>{String(fac.full_name)}</b>
+                {fac.designation ? <span className="muted"> · {String(fac.designation)}</span> : null}
+              </div>
+              <small className="muted" style={{ display: 'block', marginTop: 2 }}>
+                Cabin: {String(fac.cabin || 'Cabin not recorded')}
+                {fac.email ? ` · ${String(fac.email)}` : ''}
+              </small>
+            </>
+          ) : (
+            <div><b>Department Office</b></div>
+          )}
+        </div>
+
+        {docs.length > 0 && (
+          <div style={{ marginTop: 16 }}>
+            <small style={{ fontWeight: 600, color: 'var(--muted)', display: 'block', marginBottom: 6 }}>
+              REQUIRED DOCUMENTS
+            </small>
+            <div className="tags-row">
+              {docs.map((doc, idx) => (
+                <span key={idx} className="tag-pill">{String(doc)}</span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 18 }}>
+          <button type="button" className="button button-outline" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function useFacultyProfileModal(disableRealtime = false) {
+  const [selectedFaculty, setSelectedFaculty] = useState<RecordItem | null>(null);
+  const [loadingFaculty, setLoadingFaculty] = useState(false);
+  const [facultyError, setFacultyError] = useState('');
+
+  const openFacultyProfile = useCallback(async (facultyId: string, silent = false) => {
+    if (!silent) setLoadingFaculty(true);
+    setFacultyError('');
+    try {
+      const res = await api.get<RecordItem>(`/faculty/${facultyId}/public-profile`);
+      setSelectedFaculty(res);
+    } catch (err) {
+      if (!silent) setFacultyError(err instanceof Error ? err.message : 'Unable to load faculty details.');
+    } finally {
+      if (!silent) setLoadingFaculty(false);
+    }
+  }, []);
+
+  const selectedFacId =
+    !disableRealtime && selectedFaculty && !selectedFaculty.is_hod && selectedFaculty.id
+      ? String(selectedFaculty.id)
+      : null;
+
+  useEffect(() => {
+    if (!selectedFacId) return;
+    const channel = supabase
+      .channel(`faculty-profile-availability-${selectedFacId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'availability_updates', filter: `faculty_id=eq.${selectedFacId}` },
+        () => {
+          void openFacultyProfile(selectedFacId, true);
+        },
+      )
+      .subscribe();
+
+    const onFocus = () => void openFacultyProfile(selectedFacId, true);
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      void supabase.removeChannel(channel);
+    };
+  }, [selectedFacId, openFacultyProfile]);
+
+  return {
+    selectedFaculty,
+    setSelectedFaculty,
+    loadingFaculty,
+    facultyError,
+    openFacultyProfile,
+  };
+}
+
+function FreePeriodsTimetableChart({ freePeriods }: { freePeriods: RecordItem[] }) {
+  if (freePeriods.length === 0) {
+    return (
+      <EmptyState
+        icon="⏱"
+        title="No free periods recorded"
+        message="No free timetable slots are currently recorded for this faculty member."
+      />
+    );
+  }
+
+  return (
+    <div className="timetable-grid-wrap">
+      <table className="timetable-grid-table">
+        <thead>
+          <tr>
+            <th>Day</th>
+            {PERIOD_SLOTS.map((slot) => (
+              <th key={slot.period}>
+                Period {slot.period}
+                <small style={{ display: 'block', fontWeight: 400, color: 'var(--muted)' }}>
+                  {slot.start}-{slot.end}
+                </small>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {SCHEDULE_DAYS.map((dayCfg) => (
+            <tr key={dayCfg.day_of_week}>
+              <td>{dayCfg.name}</td>
+              {PERIOD_SLOTS.map((slot) => {
+                const freeSlot = freePeriods.find(
+                  (fp) =>
+                    (Number(fp.day_of_week) === dayCfg.day_of_week || String(fp.day) === dayCfg.name) &&
+                    Number(fp.period) === slot.period,
+                );
+                if (!freeSlot) {
+                  return (
+                    <td key={slot.period}>
+                      <div className="slot-card" style={{ opacity: 0.55 }}>
+                        <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>In Class</span>
+                      </div>
+                    </td>
+                  );
+                }
+                const isAvailable = freeSlot.status === 'Open';
+                const isBusy = freeSlot.status === 'Busy';
+                return (
+                  <td key={slot.period}>
+                    <div className="slot-card slot-free">
+                      <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>FREE PERIOD</span>
+                      <div style={{ marginTop: 4 }}>
+                        <span className={isAvailable ? 'badge-open' : isBusy ? 'badge-busy' : 'badge-neutral'}>
+                          {String(freeSlot.status)}
+                        </span>
+                      </div>
+                      {freeSlot.note ? (
+                        <small style={{ display: 'block', marginTop: 4, color: 'var(--text-secondary)' }}>
+                          {String(freeSlot.note)}
+                        </small>
+                      ) : null}
+                    </div>
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function FacultyPublicProfileModal({
+  faculty,
+  onClose,
+  hideAvailability = false,
+}: {
+  faculty: RecordItem | null;
+  onClose: () => void;
+  hideAvailability?: boolean;
+}) {
+  useEffect(() => {
+    if (!faculty) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [faculty, onClose]);
+
+  if (!faculty) return null;
+
+  const facName = String(faculty.name || faculty.full_name || 'Faculty');
+  const facDesignation = String(faculty.designation || 'Faculty');
+  const isHod = Boolean(faculty.is_hod);
+  const showAvailabilityChart = !isHod && !hideAvailability;
+  const facSubject = String(faculty.subject || 'Head of Department');
+  const facCabin = String(faculty.cabin || 'Not recorded');
+  const facOfficeHours = String(faculty.office_hours || '—');
+  const facEmail = String(faculty.email || '—');
+  const facPhone = String(faculty.phone || '—');
+  const resps = Array.isArray(faculty.responsibilities) ? (faculty.responsibilities as RecordItem[]) : [];
+  const freePeriods = Array.isArray(faculty.free_periods) ? (faculty.free_periods as RecordItem[]) : [];
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${facName} Profile`}
+        className={showAvailabilityChart ? 'modal-dialog modal-dialog-wide' : 'modal-dialog'}
+        style={showAvailabilityChart ? undefined : { maxWidth: 640 }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="section-title-row" style={{ marginBottom: 16 }}>
+          <div>
+            <p className="eyebrow" style={{ margin: 0 }}>
+              {showAvailabilityChart ? 'FREE PERIODS & AVAILABILITY CHART' : 'FACULTY PROFILE'}
+            </p>
+            <h2 style={{ margin: '4px 0 0 0' }}>{facName}</h2>
+            <small className="muted">
+              {facDesignation}
+              {!isHod ? ` · Cabin ${facCabin} · Office Hours: ${facOfficeHours}` : ''}
+            </small>
+          </div>
+          <button type="button" className="text-button" onClick={onClose}>✕ Close</button>
+        </div>
+
+        {isHod ? (
+          <div style={{ padding: '16px 20px', background: 'var(--bg-secondary)', borderRadius: 8, border: '1px solid var(--border)' }}>
+            <span className="badge badge-accent" style={{ marginBottom: 8, display: 'inline-block' }}>Department Leadership</span>
+            <p style={{ margin: '4px 0 8px' }}><b>Subject / Responsibility:</b> {facSubject}</p>
+            <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+              For official inquiries, appointments, or administrative requests with the Head of Department, please submit a request through the departmental office.
+            </p>
+          </div>
+        ) : (
+          <div>
+            <dl style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginBottom: 16 }}>
+              <div><dt>Cabin / Office</dt><dd><b>{facCabin}</b></dd></div>
+              <div><dt>Email</dt><dd>{facEmail}</dd></div>
+              <div><dt>Phone</dt><dd>{facPhone}</dd></div>
+            </dl>
+
+            {resps.length > 0 && (
+              <div style={{ marginBottom: 16 }}>
+                <h4 style={{ margin: '0 0 8px', fontSize: 13 }}>Assigned Department Responsibilities</h4>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {resps.map((resp: RecordItem) => (
+                    <span key={String(resp.id)} className="badge badge-neutral" title={String(resp.description || '')}>
+                      {String(resp.role_name || resp.name)}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {showAvailabilityChart && (
+              <>
+                <h4 style={{ margin: '18px 0 10px', fontSize: 14, borderTop: '1px solid var(--border)', paddingTop: 14 }}>
+                  Weekly Timetable Free Periods &amp; Availability
+                </h4>
+                <FreePeriodsTimetableChart freePeriods={freePeriods} />
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function highlightSearchMatch(text: string, query: string): ReactNode {
+  const cleanQuery = query.trim();
+  if (!cleanQuery || !text) return text;
+  const escaped = cleanQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(`(${escaped})`, 'ig');
+  const parts = text.split(regex);
+  if (parts.length <= 1) return text;
+  return parts.map((part, idx) =>
+    part.toLowerCase() === cleanQuery.toLowerCase()
+      ? <mark key={idx} className="search-highlight">{part}</mark>
+      : part,
+  );
+}
+
 function ProceduresPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [items, setItems] = useState<LoadState<RecordItem[]>>({ loading: true, error: '', data: [] });
+  const [selectedProcedure, setSelectedProcedure] = useState<RecordItem | null>(null);
 
   const load = useCallback(async () => {
     setItems((s) => ({ ...s, loading: true, error: '' }));
@@ -1197,12 +2043,30 @@ function ProceduresPage() {
 
   useEffect(() => { void load(); }, [load]);
 
+  const openParam = searchParams.get('open');
+  useEffect(() => {
+    if (!openParam || items.data.length === 0) return;
+    const match = items.data.find((p) => String(p.id) === openParam);
+    if (match) {
+      setSelectedProcedure(match);
+    }
+  }, [openParam, items.data]);
+
+  const closeProcedureModal = useCallback(() => {
+    setSelectedProcedure(null);
+    if (searchParams.has('open')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('open');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
   return (
     <>
       <PageHeading
         eyebrow="STUDENT & FACULTY SERVICES"
         title="Official Procedures"
-        description="Step-by-step guidance, who to approach, and required documents for common departmental processes."
+        description="Click any procedure to view step-by-step guidance, who to approach, and required documents."
       />
 
       {items.loading ? (
@@ -1220,10 +2084,25 @@ function ProceduresPage() {
           {items.data.map((proc) => {
             const steps = Array.isArray(proc.steps) ? (proc.steps as string[]) : [];
             const docs = Array.isArray(proc.required_documents) ? (proc.required_documents as string[]) : [];
-            const fac = proc.responsible_faculty as RecordItem | undefined;
+            const fac = (Array.isArray(proc.responsible_faculty)
+              ? proc.responsible_faculty[0]
+              : proc.responsible_faculty) as RecordItem | undefined;
 
             return (
-              <article className="record-card" key={String(proc.id)}>
+              <article
+                className="record-card"
+                key={String(proc.id)}
+                role="button"
+                tabIndex={0}
+                style={{ cursor: 'pointer' }}
+                onClick={() => setSelectedProcedure(proc)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedProcedure(proc);
+                  }
+                }}
+              >
                 <div className="record-card-top">
                   <span className="badge">{String(proc.category)}</span>
                   <span className="record-avatar">✳</span>
@@ -1231,35 +2110,23 @@ function ProceduresPage() {
                 <h3>{String(proc.title)}</h3>
                 {proc.description ? <p className="muted" style={{ fontSize: 13 }}>{String(proc.description)}</p> : null}
 
-                {steps.length > 0 && (
-                  <>
-                    <h4 style={{ margin: '12px 0 6px', fontSize: 13 }}>Step-by-step instructions</h4>
-                    <ol className="steps-list">
-                      {steps.map((st, i) => <li key={i}>{String(st)}</li>)}
-                    </ol>
-                  </>
-                )}
-
                 <dl style={{ marginTop: 12 }}>
                   <div>
                     <dt>Who to approach</dt>
                     <dd>{fac ? `${String(fac.full_name)} (${String(fac.cabin || 'Cabin not recorded')})` : 'Department Office'}</dd>
                   </div>
-                </dl>
-
-                {docs.length > 0 && (
-                  <div style={{ marginTop: 10 }}>
-                    <small style={{ fontWeight: 600, color: 'var(--muted)' }}>REQUIRED DOCUMENTS</small>
-                    <div className="tags-row">
-                      {docs.map((doc, idx) => <span key={idx} className="tag-pill">{doc}</span>)}
-                    </div>
+                  <div>
+                    <dt>Overview</dt>
+                    <dd>{steps.length} step{steps.length === 1 ? '' : 's'} · {docs.length} required document{docs.length === 1 ? '' : 's'}</dd>
                   </div>
-                )}
+                </dl>
               </article>
             );
           })}
         </div>
       )}
+
+      <ProcedureDetailModal procedure={selectedProcedure} onClose={closeProcedureModal} />
     </>
   );
 }
@@ -3782,7 +4649,8 @@ function ManageResourcesPage() {
   const [dCategory, setDCategory] = useState('Regulations');
   const [dDesc, setDDesc] = useState('');
 
-  // Edit Procedure modal state
+  // View & Edit Procedure modal state
+  const [viewingProc, setViewingProc] = useState<RecordItem | null>(null);
   const [editingProc, setEditingProc] = useState<RecordItem | null>(null);
   const [epTitle, setEpTitle] = useState('');
   const [epCategory, setEpCategory] = useState('Certificate');
@@ -4128,6 +4996,9 @@ function ManageResourcesPage() {
                   <p>{displayValue(p.description)}</p>
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexShrink: 0, alignItems: 'center' }}>
+                  <button type="button" className="button button-outline" onClick={() => setViewingProc(p)}>
+                    View ↗
+                  </button>
                   <button type="button" className="button button-outline" disabled={busy} onClick={() => openEditProcedure(p)}>
                     Edit
                   </button>
@@ -4347,6 +5218,8 @@ function ManageResourcesPage() {
           </form>
         </div>
       )}
+
+      <ProcedureDetailModal procedure={viewingProc} onClose={() => setViewingProc(null)} />
     </>
   );
 }
@@ -5992,42 +6865,15 @@ function SearchPage({ user }: { user: User }) {
   const [submitted, setSubmitted] = useState(initialQuery);
   const [results, setResults] = useState<LoadState<RecordItem[]>>({ loading: false, error: '', data: [] });
 
-  type ChatMessage = {
-    id: string;
-    role: 'assistant' | 'user';
-    text: string;
-    sources?: RecordItem[];
-    error?: boolean;
-  };
-
-  const welcomeMessage: ChatMessage = {
-    id: 'welcome',
-    role: 'assistant',
-    text: 'Hi! Ask me about CSE faculty cabins, batch coordinators, official procedures, or documents. Answers use verified department records.',
-  };
-
-  const [chatOpen, setChatOpen] = useState(() => searchParams.get('assistant') === '1');
-  const [question, setQuestion] = useState('');
-  const [messages, setMessages] = useState<ChatMessage[]>([welcomeMessage]);
-  const [chatBusy, setChatBusy] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
-
-  // Selected faculty for detailed profile + availability view
-  const [selectedFaculty, setSelectedFaculty] = useState<RecordItem | null>(null);
-  const [loadingFaculty, setLoadingFaculty] = useState(false);
-  const [facultyError, setFacultyError] = useState('');
-
-  useEffect(() => {
-    if (searchParams.get('assistant') === '1') {
-      setChatOpen(true);
-    }
-  }, [searchParams]);
-
-  useEffect(() => {
-    if (chatOpen) {
-      messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
-    }
-  }, [chatOpen, messages, chatBusy]);
+  // Selected faculty / procedure for detailed floating modal view
+  const {
+    selectedFaculty,
+    setSelectedFaculty,
+    loadingFaculty,
+    facultyError,
+    openFacultyProfile,
+  } = useFacultyProfileModal(user.role === 'faculty');
+  const [selectedProcedure, setSelectedProcedure] = useState<RecordItem | null>(null);
 
   useEffect(() => {
     if (!initialQuery) return;
@@ -6045,113 +6891,16 @@ function SearchPage({ user }: { user: User }) {
     setSearchParams({ q: query.trim() });
   };
 
-  const openFacultyProfile = useCallback(async (facultyId: string, silent = false) => {
-    if (!silent) setLoadingFaculty(true);
-    setFacultyError('');
-    try {
-      const res = await api.get<RecordItem>(`/faculty/${facultyId}/public-profile`);
-      setSelectedFaculty(res);
-    } catch (err) {
-      if (!silent) setFacultyError(err instanceof Error ? err.message : 'Unable to load faculty details.');
-    } finally {
-      if (!silent) setLoadingFaculty(false);
-    }
-  }, []);
-
-  const selectedFacId = selectedFaculty && !selectedFaculty.is_hod && selectedFaculty.id
-    ? String(selectedFaculty.id)
-    : null;
-
-  useEffect(() => {
-    if (!selectedFacId) return;
-    const channel = supabase
-      .channel(`search-availability-${selectedFacId}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'availability_updates', filter: `faculty_id=eq.${selectedFacId}` },
-        () => {
-          void openFacultyProfile(selectedFacId, true);
-        },
-      )
-      .subscribe();
-
-    const onFocus = () => void openFacultyProfile(selectedFacId, true);
-    window.addEventListener('focus', onFocus);
-
-    return () => {
-      window.removeEventListener('focus', onFocus);
-      void supabase.removeChannel(channel);
-    };
-  }, [selectedFacId, openFacultyProfile]);
-
-  const sendChatMessage = async (rawText: string) => {
-    const trimmed = rawText.trim();
-    if (!trimmed || chatBusy) return;
-
-    const userMsg: ChatMessage = {
-      id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      role: 'user',
-      text: trimmed,
-    };
-
-    setMessages((prev) => [...prev, userMsg]);
-    setQuestion('');
-    setChatBusy(true);
-
-    try {
-      const res = await api.post<Record<string, unknown>>('/chat', { question: trimmed });
-      const answerText = typeof res.answer === 'string' ? res.answer : 'No direct answer available.';
-      const msgSources = recordsFrom(res.sources);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `assistant-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          role: 'assistant',
-          text: answerText,
-          sources: msgSources,
-        },
-      ]);
-    } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `error-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          role: 'assistant',
-          text: err instanceof Error ? err.message : 'Assistant unavailable.',
-          error: true,
-        },
-      ]);
-    } finally {
-      setChatBusy(false);
-    }
-  };
-
-  const ask = async (e: FormEvent) => {
-    e.preventDefault();
-    await sendChatMessage(question);
-  };
-
-  const handleChatKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      void sendChatMessage(question);
-    }
-  };
-
   return (
     <>
       <PageHeading
         eyebrow="CSE KNOWLEDGE"
-        title="Search & Campus Assistant"
+        title="Department Search"
         description="Search verified faculty by name or role (e.g. non-cgpa coordinator), procedures, and official documents."
         action={
-          <button
-            type="button"
-            className={`button ${chatOpen ? 'button-outline' : 'button-primary'}`}
-            onClick={() => setChatOpen((prev) => !prev)}
-          >
-            <span>✳</span> {chatOpen ? 'Close Campus Assistant' : 'Campus Assistant'}
-          </button>
+          <Link to="/app" className="button button-outline">
+            ← Back to Overview
+          </Link>
         }
       />
 
@@ -6198,7 +6947,16 @@ function SearchPage({ user }: { user: User }) {
                       style={{ marginTop: 8, display: 'inline-block' }}
                       onClick={() => void openFacultyProfile(String(r.faculty_id || r.id))}
                     >
-                      View Profile & Availability →
+                      {user.role === 'faculty' ? 'View Profile →' : 'View Profile & Availability →'}
+                    </button>
+                  )}
+                  {r.type === 'procedure' && (
+                    <button
+                      className="text-button"
+                      style={{ marginTop: 8, display: 'inline-block' }}
+                      onClick={() => setSelectedProcedure(r)}
+                    >
+                      View Procedure Details →
                     </button>
                   )}
                   {r.storage_path ? (
@@ -6222,196 +6980,12 @@ function SearchPage({ user }: { user: User }) {
         )}
       </section>
 
-      {chatOpen && (
-        <section
-          className="chat-floating-window"
-          role="dialog"
-          aria-label="Campus Assistant Chat"
-        >
-          <header className="chat-window-header">
-            <div className="chat-window-header-left">
-              <span className="chat-window-badge" aria-hidden="true">✳</span>
-              <div>
-                <h2 className="chat-window-title">Campus Assistant</h2>
-                <div className="chat-window-status">
-                  <span className="status-dot" /> Verified CSE records
-                </div>
-              </div>
-            </div>
-            <div className="chat-header-actions">
-              {messages.length > 1 && (
-                <button
-                  type="button"
-                  className="chat-header-btn"
-                  onClick={() => setMessages([welcomeMessage])}
-                >
-                  Clear
-                </button>
-              )}
-              <button
-                type="button"
-                className="chat-header-btn"
-                aria-label="Close Campus Assistant"
-                onClick={() => setChatOpen(false)}
-              >
-                ✕
-              </button>
-            </div>
-          </header>
-
-          <div className="chat-messages">
-            {messages.map((m) => (
-              <div key={m.id} className={`chat-bubble-row ${m.role}`}>
-                <div className={`chat-bubble ${m.role}${m.error ? ' error' : ''}`}>
-                  <p style={{ margin: 0 }}>{m.text}</p>
-                  {m.sources && m.sources.length > 0 && (
-                    <div className="assistant-sources">
-                      <b>Sources consulted:</b>
-                      {m.sources.map((s, idx) => <span key={idx}>• {String(s.title)}</span>)}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-
-            {messages.length === 1 && !chatBusy && (
-              <div className="chat-quick-prompts">
-                {[
-                  'Who is the 2024 batch coordinator?',
-                  'Where can I submit a leave letter?',
-                  'List faculty cabin locations',
-                ].map((sample) => (
-                  <button
-                    key={sample}
-                    type="button"
-                    className="chat-quick-chip"
-                    onClick={() => void sendChatMessage(sample)}
-                  >
-                    {sample}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {chatBusy && (
-              <div className="chat-bubble-row assistant">
-                <div className="chat-bubble assistant">
-                  <span className="muted">Thinking…</span>
-                </div>
-              </div>
-            )}
-            <div ref={messagesEndRef} />
-          </div>
-
-          <form className="chat-input-bar" onSubmit={ask}>
-            <textarea
-              id="question"
-              rows={1}
-              aria-label="Ask Campus Assistant"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              onKeyDown={handleChatKeyDown}
-              placeholder="Ask about faculty, cabins, procedures..."
-              required
-            />
-            <button
-              type="submit"
-              className="button button-primary"
-              disabled={chatBusy || !question.trim()}
-            >
-              Send <span>→</span>
-            </button>
-          </form>
-        </section>
-      )}
-
-      {/* FACULTY PROFILE & AVAILABILITY MODAL */}
-      {selectedFaculty && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'var(--scrim)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: 16 }}>
-          <div style={{ backgroundColor: 'var(--white)', borderRadius: 8, maxWidth: 640, width: '100%', maxHeight: '90vh', overflowY: 'auto', padding: 24, boxShadow: 'var(--shadow-elevated)' }}>
-            {(() => {
-              const facName = String(selectedFaculty.name || selectedFaculty.full_name || 'Faculty');
-              const facDesignation = String(selectedFaculty.designation || 'Faculty');
-              const isHod = Boolean(selectedFaculty.is_hod);
-              const facSubject = String(selectedFaculty.subject || 'Head of Department');
-              const facCabin = String(selectedFaculty.cabin || 'Not recorded');
-              const facEmail = String(selectedFaculty.email || '—');
-              const facPhone = String(selectedFaculty.phone || '—');
-              const resps = Array.isArray(selectedFaculty.responsibilities) ? (selectedFaculty.responsibilities as RecordItem[]) : [];
-              const freePeriods = Array.isArray(selectedFaculty.free_periods) ? (selectedFaculty.free_periods as RecordItem[]) : [];
-
-              return (
-                <>
-                  <div className="section-title-row" style={{ marginBottom: 16 }}>
-                    <div>
-                      <p className="eyebrow" style={{ margin: 0 }}>FACULTY PROFILE</p>
-                      <h2 style={{ margin: '4px 0 0 0' }}>{facName}</h2>
-                      <small className="muted">{facDesignation}</small>
-                    </div>
-                    <button className="text-button" onClick={() => setSelectedFaculty(null)}>✕ Close</button>
-                  </div>
-
-                  {isHod ? (
-                    <div style={{ padding: '16px 20px', background: 'var(--bg-secondary)', borderRadius: 8, border: '1px solid var(--border)' }}>
-                      <span className="badge badge-accent" style={{ marginBottom: 8, display: 'inline-block' }}>Department Leadership</span>
-                      <p style={{ margin: '4px 0 8px' }}><b>Subject / Responsibility:</b> {facSubject}</p>
-                      <p className="muted" style={{ fontSize: 13, margin: 0 }}>
-                        For official inquiries, appointments, or administrative requests with the Head of Department, please submit a request through the departmental office.
-                      </p>
-                    </div>
-                  ) : (
-                    <div>
-                      <dl style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, marginBottom: 16 }}>
-                        <div><dt>Cabin / Office</dt><dd><b>{facCabin}</b></dd></div>
-                        <div><dt>Email</dt><dd>{facEmail}</dd></div>
-                        <div><dt>Phone</dt><dd>{facPhone}</dd></div>
-                      </dl>
-
-                      {resps.length > 0 && (
-                        <div style={{ marginBottom: 16 }}>
-                          <h4 style={{ margin: '0 0 8px', fontSize: 13 }}>Assigned Department Responsibilities</h4>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                            {resps.map((resp: RecordItem) => (
-                              <span key={String(resp.id)} className="badge badge-neutral" title={String(resp.description || '')}>
-                                {String(resp.role_name || resp.name)}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      <h4 style={{ margin: '18px 0 8px', fontSize: 14, borderTop: '1px solid var(--border)', paddingTop: 14 }}>
-                        Current Free Periods & Reported Availability
-                      </h4>
-                      {freePeriods.length === 0 ? (
-                        <p className="muted" style={{ fontSize: 12 }}>No free timetable periods recorded for this week.</p>
-                      ) : (
-                        <div style={{ display: 'grid', gap: 8, maxHeight: 280, overflowY: 'auto' }}>
-                          {freePeriods.map((slot: RecordItem, idx: number) => {
-                            const isOpen = slot.status === 'Open';
-                            const isBusy = slot.status === 'Busy';
-                            return (
-                              <div key={idx} style={{ padding: '8px 12px', background: 'var(--bg-main)', borderRadius: 6, border: '1px solid var(--border)', fontSize: 12 }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                  <b>{String(slot.day)} · Period {String(slot.period)} ({String(slot.time)})</b>
-                                  <span className={isOpen ? 'badge-open' : isBusy ? 'badge-busy' : 'badge-neutral'}>
-                                    {String(slot.status)}
-                                  </span>
-                                </div>
-                                {slot.note ? <p style={{ margin: '4px 0 0', color: 'var(--text-secondary)' }}>Note: “{String(slot.note)}”</p> : null}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </>
-              );
-            })()}
-          </div>
-        </div>
-      )}
+      <FacultyPublicProfileModal
+        faculty={selectedFaculty}
+        onClose={() => setSelectedFaculty(null)}
+        hideAvailability={user.role === 'faculty'}
+      />
+      <ProcedureDetailModal procedure={selectedProcedure} onClose={() => setSelectedProcedure(null)} />
     </>
   );
 }

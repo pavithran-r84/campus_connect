@@ -1140,7 +1140,7 @@ export const api = {
           note: '',
           created_at: String(p.created_at),
           is_unread: String(p.created_at) > lastSeen,
-          link: '/app/procedures',
+          link: `/app/procedures?open=${encodeURIComponent(String(p.id))}`,
         });
       }
 
@@ -1837,9 +1837,13 @@ export const api = {
         } as unknown as T;
       }
 
-      // Regular faculty: calculate free periods using the shared student_timetable_view helper
-      const freePeriodsMap = await enrichFacultyWithFreePeriods([String(fac.id)], new Date().toISOString());
-      const freePeriods = freePeriodsMap.get(String(fac.id)) || [];
+      const viewer = await getCurrentUserProfile();
+      const hideAvailabilityForFaculty = viewer?.role === 'faculty';
+
+      // Regular faculty: omit timetable & availability when viewed by another faculty member
+      const freePeriods = hideAvailabilityForFaculty
+        ? []
+        : (await enrichFacultyWithFreePeriods([String(fac.id)], new Date().toISOString())).get(String(fac.id)) || [];
 
       return {
         id: fac.id,
@@ -1848,6 +1852,7 @@ export const api = {
         full_name: fac.full_name,
         designation: fac.designation || 'Faculty',
         cabin: fac.cabin || 'Cabin not recorded',
+        office_hours: fac.office_hours || null,
         email: fac.email,
         phone: fac.phone,
         bio: fac.bio,
@@ -2017,51 +2022,84 @@ export const api = {
       return mapped as unknown as T;
     }
 
-    // 18. Search (Role-based filtering + Faculty search by name or responsibility)
+    // 18. Search (Role-based filtering, subject/role/name matching + relevance ranking)
     if (route === '/search') {
       const q = params.get('q') || '';
-      if (!q.trim()) return { query: q, results: [] } as unknown as T;
+      const rawType = (params.get('type') || 'all').toLowerCase();
+      const typeFilter = ['all', 'faculty', 'procedure', 'document', 'student'].includes(rawType) ? rawType : 'all';
+      const trimmed = q.trim();
+      if (!trimmed) return { query: q, results: [] } as unknown as T;
 
       const user = await getCurrentUserProfile();
-      const term = `%${q.trim()}%`;
+      const term = `%${trimmed}%`;
+      const qLower = trimmed.toLowerCase();
 
-      // 1. Search faculty by name, designation, cabin
-      // 2. Search responsibilities by name, role_name, description
-      // 3. Search procedures
-      // 4. Search documents
-      const [facByName, resps, proc, doc] = await Promise.all([
-        supabase.from('faculty_profiles')
-          .select('id, faculty_id, full_name, designation, cabin, faculty_alias')
-          .eq('is_active', true)
-          .or(`full_name.ilike.${term},designation.ilike.${term},cabin.ilike.${term}`)
-          .limit(15),
-        supabase.from('responsibilities')
-          .select(`
-            id, name, role_name, description,
-            assignments:faculty_responsibilities(
-              faculty:faculty_profiles(id, faculty_id, full_name, designation, cabin, faculty_alias, is_active)
-            )
-          `)
-          .eq('is_active', true)
-          .or(`name.ilike.${term},role_name.ilike.${term},description.ilike.${term}`)
-          .limit(15),
-        supabase.from('procedures')
-          .select('id, title, category, description')
-          .eq('is_active', true)
-          .or(`title.ilike.${term},category.ilike.${term},description.ilike.${term}`)
-          .limit(10),
-        supabase.from('documents')
-          .select('id, title, category, storage_path, original_filename, mime_type')
-          .eq('is_active', true)
-          .or(`title.ilike.${term},category.ilike.${term}`)
-          .limit(10),
+      const wantFaculty = typeFilter === 'all' || typeFilter === 'faculty';
+      const wantProcedure = typeFilter === 'all' || typeFilter === 'procedure';
+      const wantDocument = typeFilter === 'all' || typeFilter === 'document';
+      const wantStudent = (typeFilter === 'all' || typeFilter === 'student') && user?.role === 'faculty';
+
+      const emptyRes = { data: [] as RecordItem[] };
+
+      const [facByName, resps, proc, doc, courseMatches] = await Promise.all([
+        wantFaculty
+          ? supabase
+              .from('faculty_profiles')
+              .select('id, faculty_id, full_name, designation, cabin, faculty_alias')
+              .eq('is_active', true)
+              .or(`full_name.ilike.${term},designation.ilike.${term},cabin.ilike.${term},faculty_id.ilike.${term}`)
+              .limit(15)
+          : Promise.resolve(emptyRes),
+        wantFaculty
+          ? supabase
+              .from('responsibilities')
+              .select(`
+                id, name, role_name, description,
+                assignments:faculty_responsibilities(
+                  faculty:faculty_profiles(id, faculty_id, full_name, designation, cabin, faculty_alias, is_active)
+                )
+              `)
+              .eq('is_active', true)
+              .or(`name.ilike.${term},role_name.ilike.${term},description.ilike.${term}`)
+              .limit(15)
+          : Promise.resolve(emptyRes),
+        wantProcedure
+          ? supabase
+              .from('procedures')
+              .select(`
+                id, title, category, description, steps, required_documents,
+                responsible_faculty:faculty_profiles(id, full_name, designation, cabin, email)
+              `)
+              .eq('is_active', true)
+              .or(`title.ilike.${term},category.ilike.${term},description.ilike.${term}`)
+              .limit(12)
+          : Promise.resolve(emptyRes),
+        wantDocument
+          ? supabase
+              .from('documents')
+              .select('id, title, category, storage_path, original_filename, mime_type')
+              .eq('is_active', true)
+              .or(`title.ilike.${term},category.ilike.${term},original_filename.ilike.${term}`)
+              .limit(12)
+          : Promise.resolve(emptyRes),
+        wantFaculty
+          ? Promise.resolve()
+              .then(() =>
+                supabase
+                  .from('student_timetable_view')
+                  .select('faculty_id, course_label, class_code, faculty_name, faculty_alias, is_hod')
+                  .ilike('course_label', term)
+                  .limit(20),
+              )
+              .catch(() => emptyRes)
+          : Promise.resolve(emptyRes),
       ]);
 
       const facultyMap = new Map<string, RecordItem>();
 
       (facByName.data || []).forEach((f) => {
-        const isHod = f.faculty_alias === 'faculty2' || (f.designation || '').toLowerCase().includes('head of department');
-        facultyMap.set(f.id, {
+        const isHod = isHodFaculty(f as RecordItem);
+        facultyMap.set(String(f.id), {
           type: 'faculty',
           id: f.id,
           faculty_id: f.id,
@@ -2073,20 +2111,21 @@ export const api = {
         });
       });
 
-      // From matching responsibilities, add or enrich assigned faculty!
+      // From matching responsibilities, add or enrich assigned faculty
       (resps.data || []).forEach((r) => {
-        const roleTitle = r.role_name || r.name;
-        (r.assignments || []).forEach((a: any) => {
-          const f = a.faculty;
+        const roleTitle = String(r.role_name || r.name || '');
+        (Array.isArray(r.assignments) ? r.assignments : []).forEach((a: RecordItem) => {
+          const f = a.faculty as RecordItem | null;
           if (f && f.is_active) {
-            const isHod = f.faculty_alias === 'faculty2' || (f.designation || '').toLowerCase().includes('head of department');
-            const existing = facultyMap.get(f.id);
+            const isHod = isHodFaculty(f);
+            const fId = String(f.id);
+            const existing = facultyMap.get(fId);
             if (existing) {
               existing.detail = isHod
                 ? 'Head of Department · Leadership'
                 : `${roleTitle} · ${f.designation || 'Faculty'} · ${f.cabin ? `Cabin ${f.cabin}` : 'Cabin not recorded'}`;
             } else {
-              facultyMap.set(f.id, {
+              facultyMap.set(fId, {
                 type: 'faculty',
                 id: f.id,
                 faculty_id: f.id,
@@ -2101,13 +2140,80 @@ export const api = {
         });
       });
 
-      const results: RecordItem[] = [
+      // From matching subjects/courses in published timetable view, add or enrich teaching faculty
+      const courseRows = (courseMatches.data || []) as RecordItem[];
+      if (wantFaculty && courseRows.length > 0) {
+        const missingFacIds = Array.from(
+          new Set(
+            courseRows
+              .map((row) => String(row.faculty_id || ''))
+              .filter((fid) => fid && !facultyMap.has(fid)),
+          ),
+        );
+        const extraFacById = new Map<string, RecordItem>();
+        if (missingFacIds.length > 0) {
+          const extraFacRes = await Promise.resolve()
+            .then(() =>
+              supabase
+                .from('faculty_profiles')
+                .select('id, faculty_id, full_name, designation, cabin, faculty_alias, is_active')
+                .in('id', missingFacIds),
+            )
+            .catch(() => emptyRes);
+          (extraFacRes.data || []).forEach((f) => {
+            if (f.is_active !== false) {
+              extraFacById.set(String(f.id), f as RecordItem);
+            }
+          });
+        }
+
+        courseRows.forEach((row) => {
+          const fid = String(row.faculty_id || '');
+          const courseLabel = String(row.course_label || '').trim();
+          if (!fid || !courseLabel) return;
+          const existing = facultyMap.get(fid);
+          if (existing) {
+            if (!existing.is_hod && !String(existing.detail || '').includes(courseLabel)) {
+              existing.detail = `Teaches ${courseLabel} · ${String(existing.detail || '')}`;
+            } else if (existing.is_hod && !String(existing.detail || '').includes(courseLabel)) {
+              existing.detail = `Subject: ${courseLabel} · Head of Department`;
+            }
+            return;
+          }
+          const f = extraFacById.get(fid);
+          if (!f) return;
+          const isHod = Boolean(row.is_hod) || isHodFaculty(f);
+          facultyMap.set(fid, {
+            type: 'faculty',
+            id: f.id,
+            faculty_id: f.id,
+            title: f.full_name,
+            detail: isHod
+              ? `Subject: ${courseLabel} · Head of Department`
+              : `Teaches ${courseLabel} · ${f.designation || 'Faculty'} · ${f.cabin ? `Cabin ${f.cabin}` : 'Cabin not recorded'}`,
+            is_hod: isHod,
+          });
+        });
+      }
+
+      const rawResults: RecordItem[] = [
         ...Array.from(facultyMap.values()),
-        ...(proc.data || []).map((i) => ({ type: 'procedure', id: i.id, title: i.title, detail: `${i.category} · ${i.description || 'Verified Procedure'}` })),
+        ...(proc.data || []).map((i) => ({
+          type: 'procedure',
+          id: i.id,
+          title: i.title,
+          category: i.category,
+          description: i.description,
+          steps: Array.isArray(i.steps) ? i.steps : [],
+          required_documents: Array.isArray(i.required_documents) ? i.required_documents : [],
+          responsible_faculty: i.responsible_faculty || null,
+          detail: `${i.category} · ${i.description || 'Verified Procedure'}`,
+        })),
         ...(doc.data || []).map((i) => ({
           type: 'document',
           id: i.id,
           title: i.title,
+          category: i.category,
           detail: `${i.category} · Official Document`,
           storage_path: i.storage_path,
           original_filename: i.original_filename,
@@ -2115,25 +2221,86 @@ export const api = {
         })),
       ];
 
-      // Faculty can also search students
-      if (user && user.role === 'faculty') {
-        const { data: students } = await supabase
-          .from('student_profiles')
-          .select('id, student_id, register_number, class_code, year, section, profile:profiles(display_name, email)')
-          .or(`student_id.ilike.${term},register_number.ilike.${term}`)
-          .limit(10);
+      // Faculty can also search students by register number or display name
+      if (wantStudent) {
+        const [stuByReg, stuProfilesByName] = await Promise.all([
+          supabase
+            .from('student_profiles')
+            .select('id, user_id, student_id, register_number, class_code, year, section, profile:profiles(display_name, email)')
+            .or(`student_id.ilike.${term},register_number.ilike.${term}`)
+            .limit(10),
+          Promise.resolve()
+            .then(() =>
+              supabase
+                .from('profiles')
+                .select('id, display_name, email')
+                .eq('role', 'student')
+                .eq('is_active', true)
+                .ilike('display_name', term)
+                .limit(10),
+            )
+            .catch(() => emptyRes),
+        ]);
 
-        (students || []).forEach((s) => {
-          const prof = (Array.isArray(s.profile) ? s.profile[0] : s.profile) as unknown as RecordItem;
-          const batchInfo = resolveStudentBatchInfo(s.class_code || s.section, s.year);
-          results.push({
+        const studentMap = new Map<string, RecordItem>();
+        const pushStudentRow = (s: RecordItem) => {
+          const sid = String(s.id || s.register_number || s.student_id || '');
+          if (!sid || studentMap.has(sid)) return;
+          const prof = (Array.isArray(s.profile) ? s.profile[0] : s.profile) as RecordItem | undefined;
+          const batchInfo = resolveStudentBatchInfo(
+            typeof s.class_code === 'string' ? s.class_code : typeof s.section === 'string' ? s.section : null,
+            typeof s.year === 'number' ? s.year : null,
+          );
+          studentMap.set(sid, {
             type: 'student',
             id: s.id,
+            register_number: s.register_number || s.student_id,
+            class_code: s.class_code || s.section,
             title: String(prof?.display_name || s.register_number || s.student_id || 'Student'),
             detail: `Reg: ${s.register_number || s.student_id || '—'} · ${batchInfo.batch ? `${batchInfo.batch} Batch · ` : ''}${batchInfo.year_label} · Class ${s.class_code || s.section || '—'}`,
           });
-        });
+        };
+
+        (stuByReg.data || []).forEach((s) => pushStudentRow(s as RecordItem));
+
+        const matchedUserIds = (stuProfilesByName.data || [])
+          .map((p) => String(p.id || ''))
+          .filter(Boolean);
+        if (matchedUserIds.length > 0) {
+          const stuByUser = await Promise.resolve()
+            .then(() =>
+              supabase
+                .from('student_profiles')
+                .select('id, user_id, student_id, register_number, class_code, year, section, profile:profiles(display_name, email)')
+                .in('user_id', matchedUserIds)
+                .limit(10),
+            )
+            .catch(() => emptyRes);
+          (stuByUser.data || []).forEach((s) => pushStudentRow(s as RecordItem));
+        }
+
+        rawResults.push(...Array.from(studentMap.values()));
       }
+
+      const scoreItem = (item: RecordItem): number => {
+        const title = String(item.title || '').toLowerCase();
+        const detail = String(item.detail || '').toLowerCase();
+        const reg = String(item.register_number || '').toLowerCase();
+        if (title === qLower || (reg && reg === qLower)) return 100;
+        if (title.startsWith(qLower) || (reg && reg.startsWith(qLower))) return 70;
+        if (title.split(/\s+/).some((word) => word.startsWith(qLower))) return 50;
+        if (title.includes(qLower)) return 30;
+        if (detail.includes(qLower)) return 15;
+        return 5;
+      };
+
+      const results = rawResults
+        .map((item) => ({ item, score: scoreItem(item) }))
+        .sort((a, b) => {
+          if (b.score !== a.score) return b.score - a.score;
+          return String(a.item.title || '').localeCompare(String(b.item.title || ''));
+        })
+        .map(({ item }) => item);
 
       return { query: q, results } as unknown as T;
     }

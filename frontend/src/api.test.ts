@@ -1229,4 +1229,154 @@ describe('Campus Connect API & Supabase Data Layer', () => {
     expect(overview.active_students).toBe(58);
     expect(overview.student_class_code).toBe('24S01');
   });
+
+  it('supports subject-based faculty lookup, type filtering, and relevance ranking in /search', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'stu-search-1' } } as never },
+      error: null,
+    });
+
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'stu-search-1', email: '99240040112@kare.ac.in', role: 'student', display_name: 'Student 1', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              or: (expr: string) => ({
+                limit: async () => {
+                  const match = /%([^%]+)%/.exec(expr);
+                  const needle = (match?.[1] || '').toLowerCase();
+                  const rows = [
+                    { id: 'fac-2', faculty_id: 'FAC_2', full_name: 'Dr. Kavitha Rao', designation: 'Professor', cabin: 'B-102', faculty_alias: 'faculty20' },
+                    { id: 'fac-1', faculty_id: 'FAC_1', full_name: 'Rao', designation: 'Assistant Professor', cabin: 'A-101', faculty_alias: 'faculty1' },
+                  ];
+                  return {
+                    data: rows.filter((r) => `${r.full_name} ${r.designation} ${r.cabin}`.toLowerCase().includes(needle)),
+                    error: null,
+                  };
+                },
+              }),
+            }),
+            in: async () => ({
+              data: [
+                { id: 'fac-tt-1', faculty_id: 'FAC_9', full_name: 'Dr. Meena', designation: 'Associate Professor', cabin: 'C-305', faculty_alias: 'faculty9', is_active: true },
+              ],
+              error: null,
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'student_timetable_view') {
+        return {
+          select: () => ({
+            ilike: (_col: string, pattern: string) => ({
+              limit: async () => {
+                const needle = pattern.replace(/%/g, '').toLowerCase();
+                const allRows = [
+                  { faculty_id: 'fac-tt-1', course_label: 'CS301 Operating Systems', class_code: '24S01', faculty_name: 'Dr. Meena', faculty_alias: 'faculty9', is_hod: false },
+                ];
+                return {
+                  data: allRows.filter((r) => r.course_label.toLowerCase().includes(needle)),
+                  error: null,
+                };
+              },
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'responsibilities') {
+        return { select: () => ({ eq: () => ({ or: () => ({ limit: async () => ({ data: [], error: null }) }) }) }) } as never;
+      }
+      if (table === 'procedures') {
+        return {
+          select: () => ({
+            eq: () => ({
+              or: () => ({
+                limit: async () => ({
+                  data: [{ id: 'proc-1', title: 'Lab Rao Guidelines', category: 'Academic', description: 'Lab protocol', steps: [], required_documents: [], responsible_faculty: null }],
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'documents') {
+        return { select: () => ({ eq: () => ({ or: () => ({ limit: async () => ({ data: [], error: null }) }) }) }) } as never;
+      }
+      return { select: () => ({ eq: async () => ({ data: [], error: null }) }) } as never;
+    });
+
+    const allRes = await api.get<{ results: Array<{ id: string; type: string; title: string; detail: string }> }>('/search?q=Rao');
+    expect(allRes.results.map((r) => r.title)).toEqual(['Rao', 'Dr. Kavitha Rao', 'Lab Rao Guidelines']);
+
+    const courseRes = await api.get<{ results: Array<{ id: string; type: string; title: string; detail: string }> }>('/search?q=CS301&type=faculty');
+    expect(courseRes.results).toHaveLength(1);
+    expect(courseRes.results[0]).toMatchObject({ id: 'fac-tt-1', type: 'faculty', title: 'Dr. Meena' });
+    expect(courseRes.results[0].detail).toContain('Teaches CS301 Operating Systems');
+  });
+
+  it('omits free_periods in /faculty/:id/public-profile when the caller is a faculty user', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'fac-viewer-1' } } as never },
+      error: null,
+    });
+
+    const fromSpy = vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'fac-viewer-1', email: 'faculty1@kare.ac.in', role: 'faculty', display_name: 'Dr. Viewer', is_active: true },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      if (table === 'faculty_profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              single: async () => ({
+                data: {
+                  id: 'fac-target-1',
+                  faculty_id: 'FAC_7',
+                  full_name: 'Dr. Peer Faculty',
+                  designation: 'Associate Professor',
+                  cabin: 'B-301',
+                  office_hours: '3 PM - 4 PM',
+                  email: 'faculty7@kare.ac.in',
+                  phone: '9876500007',
+                  faculty_alias: 'faculty7',
+                  assignments: [],
+                },
+                error: null,
+              }),
+            }),
+          }),
+        } as never;
+      }
+      return { select: () => ({ in: async () => ({ data: [], error: null }) }) } as never;
+    });
+
+    const profile = await api.get<{ name: string; cabin: string; free_periods: unknown[] }>('/faculty/fac-target-1/public-profile');
+    expect(profile.name).toBe('Dr. Peer Faculty');
+    expect(profile.cabin).toBe('B-301');
+    expect(profile.free_periods).toEqual([]);
+    expect(fromSpy).not.toHaveBeenCalledWith('student_timetable_view');
+    expect(fromSpy).not.toHaveBeenCalledWith('availability_updates');
+  });
 });

@@ -1,8 +1,20 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, recordTitle, recordsFrom, displayValue, ApiError, resolveLoginEmail, formatLoginError } from './api';
 import { supabase } from './supabase';
 
 describe('Campus Connect API & Supabase Data Layer', () => {
+  beforeEach(() => {
+    vi.spyOn(supabase, 'channel').mockReturnValue({
+      on: vi.fn().mockReturnThis(),
+      subscribe: vi.fn().mockReturnThis(),
+    } as never);
+    vi.spyOn(supabase, 'removeChannel').mockResolvedValue('ok' as never);
+    vi.spyOn(supabase, 'rpc').mockResolvedValue({
+      data: null,
+      error: { message: 'Mocked default RPC' },
+    } as never);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });

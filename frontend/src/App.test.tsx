@@ -1,11 +1,27 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import App from './App';
 import { supabase } from './supabase';
 
+function stubSupabaseRealtimeAndRpc() {
+  vi.spyOn(supabase, 'channel').mockReturnValue({
+    on: vi.fn().mockReturnThis(),
+    subscribe: vi.fn().mockReturnThis(),
+  } as never);
+  vi.spyOn(supabase, 'removeChannel').mockResolvedValue('ok' as never);
+  vi.spyOn(supabase, 'rpc').mockResolvedValue({
+    data: null,
+    error: { message: 'Mocked default RPC' },
+  } as never);
+}
+
 describe('Campus Connect public landing page', () => {
+  beforeEach(() => {
+    stubSupabaseRealtimeAndRpc();
+  });
+
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
@@ -736,6 +752,7 @@ describe('Campus Connect public landing page', () => {
 
   it('removes Open details from Department staff and Enrolled students cards for student and faculty, while Admin links them to Faculty & Student Data and keeps Welcome card without Ask button', async () => {
     for (const role of ['student', 'faculty', 'admin'] as const) {
+      stubSupabaseRealtimeAndRpc();
       vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
         data: { session: { user: { id: `${role}-1` } } as never },
         error: null,
@@ -1886,6 +1903,7 @@ describe('Campus Connect public landing page', () => {
 
     cleanup();
     vi.restoreAllMocks();
+    stubSupabaseRealtimeAndRpc();
 
     // Test AdminPage account management buttons (Deactivate, Delete, Bulk Select)
     vi.spyOn(window, 'confirm').mockReturnValue(true);
